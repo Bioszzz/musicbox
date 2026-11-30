@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  曲库壳：把本地曲库网页包进 WebView，并在原生侧伪造媒体会话，
+  让通知栏/锁屏/蓝牙耳机拿到播放控制。声音仍在网页里放。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.biozzz.musicbox"
+    android:versionCode="4"
+    android:versionName="0.0.4">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 自己装自己的新版：Android 8+ 光声明不够，用户还要在设置里允许一次「安装未知应用」 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 让壳能指挥 Termux 起服务。需要 Termux 里开 allow-external-apps=true -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+
+    <!-- Android 11+ 包可见性：不声明就找不到 Termux -->
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
+
+    <application
+        android:label="曲库"
+        android:usesCleartextTraffic="true"
+        android:theme="@android:style/Theme.NoTitleBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".PlayerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- 系统安装器的结果回执。必须静态注册：commit 之后进程可能已经被回收。 -->
+        <receiver
+            android:name=".InstallResult"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.biozzz.musicbox.INSTALL_RESULT" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

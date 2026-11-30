@@ -1,0 +1,355 @@
+package com.biozzz.musicbox;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+
+/**
+ * 全屏 WebView 加载本地曲库页面。
+ *
+ * 启动流程：
+ *   1. 先扫一遍常见端口，看服务是不是已经在跑（用户可能手工起过）
+ *   2. 没跑，就通过 Termux 的 RUN_COMMAND 去执行 启动歌词工具.sh
+ *   3. 轮询等端口通，再加载；超时显示错误页，让用户改目录/端口重试
+ *
+ * 声音在网页里放；原生侧只负责媒体会话和通知卡片。
+ * 按返回键不退出，退到后台，保住 WebView 里的音频。
+ */
+public class MainActivity extends Activity {
+
+    static final String TAG = "MusicBox";
+
+    /** 扫端口的顺序：上次用的优先，再常见几个 */
+    static final int[] COMMON_PORTS = {8000, 8080, 5000, 8888, 3000, 8001};
+
+    /** 曲库页面的独特标记，用来区分「是我们的服务」还是「别的 HTTP 服务」 */
+    static final String PROBE_MARK = "playbtn";
+
+    static final String DEF_DIR  = "/storage/emulated/0/我的工具/music";
+    static final int    DEF_PORT = 8000;
+
+    // ---- Termux RUN_COMMAND 的契约（Termux ≥ 0.109）----
+    static final String TERMUX_RUN_ACTION = "com.termux.RUN_COMMAND";
+    static final String TERMUX_RUN_SVC = "com.termux/com.termux.app.RunCommandService";
+    static final String X_PATH   = "com.termux.RUN_COMMAND_PATH";
+    static final String X_ARGV   = "com.termux.RUN_COMMAND_ARGUMENTS";
+    static final String X_WORKDIR= "com.termux.RUN_COMMAND_WORKDIR";
+    static final String X_BG     = "com.termux.RUN_COMMAND_BACKGROUND";
+    static final String X_SESS   = "com.termux.RUN_COMMAND_SESSION_ACTION";
+    static final String TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash";
+
+    static WebView web;
+    final Handler ui = new Handler(Looper.getMainLooper());
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+
+        web = new WebView(this);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);   // 允许脚本触发播放
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                Log.i(TAG, "page loaded: " + url);
+            }
+        });
+
+        web.addJavascriptInterface(new Bridge(), "NativeBridge");
+        setContentView(web);
+
+        showSplash();
+        bootstrap();
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        }
+
+        // 开机 5 秒后静默查一次新版。没新版不吭声，有新版才弹框。
+        // 放 5 秒是等网页加载完、别跟启动抢。
+        ui.postDelayed(new Runnable() {
+            @Override public void run() { Updater.check(MainActivity.this, true); }
+        }, 5000);
+    }
+
+    /* ==================== 启动 ==================== */
+
+    private void bootstrap() {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                SharedPreferences sp = prefs();
+                String dir  = sp.getString("dir", DEF_DIR);
+                int wantPort = sp.getInt("port", DEF_PORT);
+
+                // 1) 已经在跑？常见端口 + 上次用的端口
+                LinkedHashSet<Integer> tryPorts = new LinkedHashSet<>();
+                tryPorts.add(wantPort);
+                for (int p : COMMON_PORTS) tryPorts.add(p);
+
+                for (int p : tryPorts) {
+                    if (alive(p)) {
+                        Log.i(TAG, "已有服务在跑，端口 " + p);
+                        load(p);
+                        return;
+                    }
+                }
+
+                // 2) 没跑，让 Termux 起
+                Log.i(TAG, "调 Termux 启动服务：" + dir + " @" + wantPort);
+                boolean sent = launchTermux(dir, wantPort);
+                if (!sent) {
+                    fail("调不起 Termux。");
+                    return;
+                }
+
+                // 3) 等它起来（最多 20 秒）
+                for (int i = 0; i < 40; i++) {
+                    sleep(500);
+                    if (alive(wantPort)) {
+                        load(wantPort);
+                        return;
+                    }
+                }
+                fail("等了 20 秒服务还没起来。");
+            }
+        }, "bootstrap").start();
+    }
+
+    /**
+     * 通过 Termux 的 RUN_COMMAND 执行启动脚本。
+     * 用 bash -lc 是为了拿到 Termux 的 PATH（脚本里要 command -v python3）。
+     * MUSIC_NO_BROWSER=1 —— 壳自己就是浏览器，别让脚本再弹一个。
+     */
+    private boolean launchTermux(String dir, int port) {
+        String cmd = "cd '" + dir.replace("'", "'\\''") + "' && "
+                   + "MUSIC_NO_BROWSER=1 exec sh 启动歌词工具.sh " + port;
+        try {
+            // action 必须显式写，只给 component 会被 RunCommandService 判为
+            // "Invalid intent action to RunCommandService: null"
+            Intent i = new Intent(TERMUX_RUN_ACTION);
+            i.setComponent(ComponentName.unflattenFromString(TERMUX_RUN_SVC));
+            i.putExtra(X_PATH, TERMUX_BASH);
+            i.putExtra(X_ARGV, new String[]{"-lc", cmd});
+            i.putExtra(X_WORKDIR, dir);
+            i.putExtra(X_BG, true);
+            i.putExtra(X_SESS, "0");          // 0 = 不切走当前 Termux 会话
+            startService(i);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "RUN_COMMAND 失败: " + e);
+            return false;
+        }
+    }
+
+    /** 端口上是不是我们的曲库页面 */
+    static boolean alive(int port) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/").openConnection();
+            c.setConnectTimeout(400);
+            c.setReadTimeout(800);
+            c.setRequestMethod("GET");
+            if (c.getResponseCode() != 200) return false;
+
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0 && total < 262144) {   // 最多读 256KB
+                bo.write(buf, 0, n);
+                total += n;
+            }
+            in.close();
+            String html = new String(bo.toByteArray(), "UTF-8");
+            return html.contains("曲库") || html.contains(PROBE_MARK);
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private void load(final int port) {
+        prefs().edit().putInt("port", port).apply();
+        ui.post(new Runnable() {
+            @Override public void run() {
+                String url = "http://127.0.0.1:" + port + "/";
+                Log.i(TAG, "load " + url);
+                web.loadUrl(url);
+            }
+        });
+    }
+
+    private void fail(final String why) {
+        ui.post(new Runnable() {
+            @Override public void run() { showError(why); }
+        });
+    }
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { }
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences("musicbox", Context.MODE_PRIVATE);
+    }
+
+    /* ==================== 兜底页面 ==================== */
+
+    private void showSplash() {
+        web.loadDataWithBaseURL(null,
+            "<!doctype html><meta name=viewport content='width=device-width'>"
+          + "<style>body{background:#141414;color:#bbb;font:16px/1.8 system-ui;"
+          + "display:flex;align-items:center;justify-content:center;height:100vh;margin:0}</style>"
+          + "<div>正在连服务…</div>", "text/html", "UTF-8", null);
+    }
+
+    private void showError(String why) {
+        SharedPreferences sp = prefs();
+        String dir = sp.getString("dir", DEF_DIR);
+        int port = sp.getInt("port", DEF_PORT);
+
+        String html =
+            "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+          + "<style>"
+          + "body{background:#141414;color:#d8d8d8;font:15px/1.75 system-ui;margin:0;padding:22px}"
+          + "h2{font-size:19px;margin:0 0 6px}"
+          + ".err{color:#e78989;margin:0 0 18px}"
+          + "p{margin:0 0 12px}"
+          + "code{background:#242424;padding:2px 6px;border-radius:4px;color:#9fd;"
+          + "font-size:13px;word-break:break-all}"
+          + ".box{background:#1d1d1d;border:1px solid #2c2c2c;border-radius:10px;padding:14px;margin:0 0 18px}"
+          + "label{display:block;font-size:13px;color:#8a8a8a;margin:10px 0 4px}"
+          + "input{width:100%;box-sizing:border-box;background:#101010;border:1px solid #333;"
+          + "color:#e8e8e8;padding:10px;border-radius:8px;font-size:15px}"
+          + "button{width:100%;margin-top:16px;background:#2f6fe0;border:0;color:#fff;"
+          + "padding:13px;border-radius:9px;font-size:16px}"
+          + "ol{padding-left:20px;margin:8px 0 0}li{margin:6px 0}"
+          + "</style>"
+          + "<h2>服务没起来</h2><p class=err>" + esc(why) + "</p>"
+          + "<div class=box>"
+          + "<p style='margin:0;font-size:13px;color:#8a8a8a'>壳会去 Termux 里执行启动脚本，需要：</p>"
+          + "<ol>"
+          + "<li>Termux 已安装（F-Droid 版）</li>"
+          + "<li>在 Termux 里执行过一次：<br>"
+          + "<code>echo allow-external-apps=true &gt;&gt; ~/.termux/termux.properties</code><br>然后重启 Termux</li>"
+          + "<li>下面的目录和端口填对</li>"
+          + "</ol></div>"
+          + "<div class=box>"
+          + "<label>项目目录</label><input id=dir value='" + esc(dir) + "'>"
+          + "<label>端口</label><input id=port type=number value='" + port + "'>"
+          + "<button onclick='go()'>重试</button>"
+          + "</div>"
+          + "<script>function go(){NativeBridge.retry(document.getElementById('dir').value,"
+          + "document.getElementById('port').value)}</script>";
+
+        web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+    }
+
+    private static String esc(String s) {
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;")
+                                .replace(">", "&gt;").replace("'", "&#39;");
+    }
+
+    /* ==================== 网页桥 ==================== */
+
+    private class Bridge {
+        @JavascriptInterface
+        public void report(final String title, final String artist,
+                           final boolean playing, final double pos, final double dur) {
+            // 先落状态再拉服务：服务是异步起来的，第一次 report 时它多半还是 null，
+            // 直接下发会丢，卡片就永远不出现。
+            PlayerService.put(title, artist, playing, pos, dur);
+            if (playing) ensureService();
+            PlayerService svc = PlayerService.get();
+            if (svc != null) svc.update(title, artist, playing, pos, dur);
+        }
+
+        @JavascriptInterface
+        public void log(final String msg) {
+            Log.i(TAG, "web: " + msg);
+        }
+
+        /** 网页里点「检查壳更新」。JavascriptInterface 跑在桥线程，弹框要回主线程。 */
+        @JavascriptInterface
+        public void checkUpdate() {
+            ui.post(new Runnable() {
+                @Override public void run() { Updater.check(MainActivity.this, false); }
+            });
+        }
+
+        /** 当前壳版本，网页可以显示出来 */
+        @JavascriptInterface
+        public String shellVersion() {
+            return Updater.current(MainActivity.this);
+        }
+
+        /** 错误页点了重试：存下新的目录/端口，重新走一遍启动流程 */
+        @JavascriptInterface
+        public void retry(final String dir, final String portStr) {
+            int p;
+            try { p = Integer.parseInt(portStr.trim()); } catch (Exception e) { p = DEF_PORT; }
+            if (p < 1 || p > 65535) p = DEF_PORT;
+            prefs().edit().putString("dir", dir.trim()).putInt("port", p).apply();
+            Log.i(TAG, "重试 dir=" + dir + " port=" + p);
+            showSplash();
+            bootstrap();
+        }
+    }
+
+    private void ensureService() {
+        if (PlayerService.get() != null) return;    // 已经在跑，别反复拉
+        Intent i = new Intent(this, PlayerService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable t) {
+            // Android 12+ 在后台（锁屏后网页还在上报）不许起前台服务，抛异常会带崩进程
+            Log.w(TAG, "起前台服务失败: " + t);
+        }
+    }
+
+    /** 壳 -> 网页：执行播放控制。由 PlayerService 调用。 */
+    static void runJs(final String js) {
+        final WebView w = web;
+        if (w == null) return;
+        w.post(new Runnable() {
+            @Override public void run() { w.evaluateJavascript(js, null); }
+        });
+    }
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent e) {
+        if (code == KeyEvent.KEYCODE_BACK) {
+            moveTaskToBack(true);
+            return true;
+        }
+        return super.onKeyDown(code, e);
+    }
+}

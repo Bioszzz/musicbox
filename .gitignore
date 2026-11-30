@@ -1,0 +1,7 @@
+# 构建产物
+build/
+*.apk
+*.idsig
+debug.keystore
+__pycache__/
+*.pyc
