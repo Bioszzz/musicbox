@@ -16,19 +16,26 @@ AJ="$SDK/platforms/android-34/android.jar"
 OUT=build
 rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex"
 
-echo "[1/5] aapt2 链接清单"
+echo "[1/6] aapt2 编译资源"
+mkdir -p "$OUT/gen" "$OUT/res"
+"$BT/aapt2.exe" compile --dir res -o "$OUT/res/compiled.zip"
+
+echo "[2/6] aapt2 链接清单 + 资源，生成 R.java"
 "$BT/aapt2.exe" link -o "$OUT/base.apk" -I "$AJ" \
   --manifest AndroidManifest.xml \
+  -R "$OUT/res/compiled.zip" \
+  --java "$OUT/gen" \
   --min-sdk-version 21 --target-sdk-version 34
 
-echo "[2/5] javac 编译"
-javac --release 8 -cp "$AJ" -d "$OUT/classes" src/com/biozzz/musicbox/*.java
+echo "[3/6] javac 编译（含 R.java）"
+javac --release 8 -cp "$AJ" -d "$OUT/classes" \
+  $(find "$OUT/gen" -name '*.java') src/com/biozzz/musicbox/*.java
 
-echo "[3/5] d8 转 dex"
+echo "[4/6] d8 转 dex"
 "$BT/d8.bat" --lib "$AJ" --min-api 21 --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class')
 
-echo "[4/5] 打包 dex 进 apk + zipalign"
+echo "[5/6] 打包 dex 进 apk + zipalign"
 python - "$OUT" <<'PY'
 import sys, zipfile, shutil, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -40,7 +47,7 @@ print("  dex 已并入")
 PY
 "$BT/zipalign.exe" -f 4 "$OUT/withdex.apk" "$OUT/aligned.apk"
 
-echo "[5/5] 签名"
+echo "[6/6] 签名"
 if [ ! -f debug.keystore ]; then
   keytool -genkeypair -keystore debug.keystore -alias dbg \
     -keyalg RSA -keysize 2048 -validity 10000 \

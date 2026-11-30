@@ -18,13 +18,17 @@ import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
+import android.widget.RemoteViews;
 
 /**
- * 前台服务：持有一个原生 MediaSession + 媒体样式通知。
+ * 前台服务：持有一个原生 MediaSession + 自己画的媒体通知卡片。
  * 系统看到这个会话，才会在通知栏/锁屏显示卡片，蓝牙耳机按键也才会派发过来。
  *
  * 声音不在这里放——播放仍在 WebView 的 <audio>。本服务只做“冒充播放器”：
  * 收到按键 -> 通过 MainActivity.runJs 指挥网页；网页状态变化 -> 这里更新卡片。
+ *
+ * 卡片不用系统的 MediaStyle 模板：那个模板不渲染进度条。自己用 RemoteViews
+ * 画收起态/展开态两张布局，才能像 QQ 音乐那样显示时间轴走进度。
  */
 public class PlayerService extends Service {
 
@@ -37,15 +41,16 @@ public class PlayerService extends Service {
 
     private static PlayerService inst;
     private MediaSession session;
+    private NotificationManager nm;
     private String curTitle = "曲库", curArtist = "";
-    private boolean curPlaying = false;
+    private boolean curPlaying = false, curFav = false;
     private long curPosMs = 0, curDurMs = 0;
     private String artFor = null;
     private Bitmap artBmp = null;
 
     /** 网页上报时服务可能还没 onCreate，状态先落这儿，服务起来再补一次。 */
     private static String pTitle = "曲库", pArtist = "";
-    private static boolean pPlaying = false, pHasPending = false;
+    private static boolean pPlaying = false, pFav = false, pHasPending = false;
     private static double pPos = 0, pDur = 0;
 
     static PlayerService get() { return inst; }
@@ -59,13 +64,16 @@ public class PlayerService extends Service {
         pHasPending = true;
     }
 
+    /** 收藏状态由网页那头同步过来，只落静态字段，等下一次 update 一起画，避免重复 notify。 */
+    static void putFav(boolean fav) { pFav = fav; }
+
     @Override
     public void onCreate() {
         super.onCreate();
         inst = this;
+        nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
 
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationManager nm = getSystemService(NotificationManager.class);
             // IMPORTANCE_DEFAULT 才会被归进「服务提醒」，LOW 会被打进「其他(静默)」而锁屏隐藏。
             // 静音靠 setSound(null) 而不是靠压低重要性。
             NotificationChannel c = new NotificationChannel(CH, "播放控制",
@@ -114,6 +122,7 @@ public class PlayerService extends Service {
         curTitle = (title == null || title.isEmpty()) ? "曲库" : title;
         curArtist = (artist == null) ? "" : artist;
         curPlaying = playing;
+        curFav = pFav;
         curPosMs = (long) (pos * 1000);
         curDurMs = (long) (dur * 1000);
 
@@ -179,24 +188,70 @@ public class PlayerService extends Service {
         return PendingIntent.getService(this, a.hashCode(), i, flags);
     }
 
+    /** 「词」按钮：把界面切到前台并滚到当前歌词行。 */
+    private PendingIntent lyricIntent() {
+        Intent i = new Intent(this, MainActivity.class).putExtra("lyric", true);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getActivity(this, 77, i, flags);
+    }
+
+    /** 秒 -> mm:ss */
+    private static String mmss(long ms) {
+        long s = Math.max(0, ms / 1000);
+        return String.format("%02d:%02d", s / 60, s % 60);
+    }
+
+    /** 填充一张卡片布局：收起态和展开态共用一套数据绑定。 */
+    private RemoteViews fill(RemoteViews rv, boolean big) {
+        Bitmap art = makeArt(curTitle);
+        if (art != null) rv.setImageViewBitmap(R.id.art, art);
+
+        rv.setTextViewText(R.id.title, curTitle);
+        rv.setTextViewText(R.id.artist, curArtist);
+
+        int p = 0;
+        if (curDurMs > 0) p = (int) (1000L * Math.max(0, Math.min(curPosMs, curDurMs)) / curDurMs);
+        rv.setProgressBar(R.id.seek, 1000, p, false);
+
+        if (big) {
+            rv.setTextViewText(R.id.pos, mmss(curPosMs));
+            rv.setTextViewText(R.id.dur, mmss(curDurMs));
+            rv.setOnClickPendingIntent(R.id.btn_lyric, lyricIntent());
+            rv.setImageViewResource(R.id.btn_fav,
+                    curFav ? android.R.drawable.btn_star_big_on
+                           : android.R.drawable.btn_star_big_off);
+            rv.setOnClickPendingIntent(R.id.btn_fav, act("fav"));
+            // 图标统一染白，跟深色卡片一致
+            rv.setInt(R.id.btn_lyric, "setColorFilter", Color.WHITE);
+            rv.setInt(R.id.btn_fav, "setColorFilter", Color.WHITE);
+        }
+
+        rv.setImageViewResource(R.id.btn_play,
+                curPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+        rv.setOnClickPendingIntent(R.id.btn_play, act(curPlaying ? "pause" : "play"));
+        rv.setOnClickPendingIntent(R.id.btn_prev, act("prev"));
+        rv.setOnClickPendingIntent(R.id.btn_next, act("next"));
+        rv.setInt(R.id.btn_play, "setColorFilter", Color.WHITE);
+        rv.setInt(R.id.btn_prev, "setColorFilter", Color.WHITE);
+        rv.setInt(R.id.btn_next, "setColorFilter", Color.WHITE);
+        return rv;
+    }
+
     private Notification buildNotification() {
         Intent open = new Intent(this, MainActivity.class);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, flags);
 
-        Notification.Action prev = new Notification.Action.Builder(
-                ico("prev"), "上一首", act("prev")).build();
-        Notification.Action next = new Notification.Action.Builder(
-                ico("next"), "下一首", act("next")).build();
-        Notification.Action pp = new Notification.Action.Builder(
-                ico(curPlaying ? "pause" : "play"), curPlaying ? "暂停" : "播放",
-                act(curPlaying ? "pause" : "play")).build();
+        RemoteViews small = fill(new RemoteViews(getPackageName(), R.layout.notify_small), false);
+        RemoteViews big = fill(new RemoteViews(getPackageName(), R.layout.notify_big), true);
 
         Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
                 ? new Notification.Builder(this, CH)
                 : new Notification.Builder(this);
-        b.setSmallIcon(android.R.drawable.ic_media_play)
+        b.setSmallIcon(curPlaying ? android.R.drawable.ic_media_play
+                                  : android.R.drawable.ic_media_pause)
                 .setContentTitle(curTitle)
                 .setContentText(curArtist)
                 .setContentIntent(pi)
@@ -205,31 +260,19 @@ public class PlayerService extends Service {
                 .setOngoing(curPlaying)
                 .setShowWhen(false)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .addAction(prev).addAction(pp).addAction(next);
+                .setCustomContentView(small)
+                .setCustomBigContentView(big);
 
-        // 通知/锁屏卡片上的进度条。网页每秒上报一次播放位置，这里跟着走。
-        // 时长还没拿到就不设，免得出现一条假进度。
-        if (curDurMs > 0) {
-            b.setProgress((int) Math.min(Integer.MAX_VALUE, curDurMs),
-                    (int) Math.max(0, Math.min(curPosMs, curDurMs)), false);
-        }
-
-        if (Build.VERSION.SDK_INT >= 21) {
-            Notification.MediaStyle st = new Notification.MediaStyle()
-                    .setMediaSession(session.getSessionToken())
-                    .setShowActionsInCompactView(0, 1, 2);
-            b.setStyle(st);
+        // DecoratedMediaCustomViewStyle 才是「自定义布局 + 媒体会话」的正规组合。
+        // 光设 MediaStyle 会把上面两张自定义视图冲掉，进度条就没了。
+        if (Build.VERSION.SDK_INT >= 24) {
+            b.setStyle(new Notification.DecoratedMediaCustomViewStyle()
+                    .setMediaSession(session.getSessionToken()));
+        } else if (Build.VERSION.SDK_INT >= 21) {
+            b.setStyle(new Notification.MediaStyle()
+                    .setMediaSession(session.getSessionToken()));
         }
         return b.build();
-    }
-
-    private android.graphics.drawable.Icon ico(String which) {
-        int res;
-        if (which.equals("next")) res = android.R.drawable.ic_media_next;
-        else if (which.equals("prev")) res = android.R.drawable.ic_media_previous;
-        else if (which.equals("pause")) res = android.R.drawable.ic_media_pause;
-        else res = android.R.drawable.ic_media_play;
-        return android.graphics.drawable.Icon.createWithResource(this, res);
     }
 
     @Override

@@ -45,7 +45,8 @@ PUBLIC_DIR = os.path.normpath(os.path.join(ROOT, os.pardir, "musicbox"))
 
 # 同步到公开库的东西。一个字都不往外多拿。
 SYNC_FILES = ["README.md", "AndroidManifest.xml", "build.sh", "发发行版.py"]
-SYNC_DIRS = ["src"]
+# res 是通知卡片的两张布局 + 进度条 drawable，必须跟上，否则公开库照 build.sh 编不出来
+SYNC_DIRS = ["src", "res"]
 
 GITIGNORE = """# 构建产物
 build/

@@ -75,12 +75,15 @@ public class MainActivity extends Activity {
     private volatile boolean launching = false;
     /** 界面在前台时才允许 startService，否则 Android 8+ 按「后台应用」拒掉。 */
     private volatile boolean resumed = false;
+    /** 通知卡片的「词」按钮进来时置位，等页面加载完滚到当前歌词行。 */
+    private volatile boolean wantLyric = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         inst = this;
+        if (getIntent() != null) wantLyric = getIntent().getBooleanExtra("lyric", false);
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -93,6 +96,12 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView v, String url) {
                 Log.i(TAG, "page loaded: " + url);
+                // 通知卡片上的「词」按钮带 lyric=true 进来，加载完把歌词滚到当前行
+                if (wantLyric) {
+                    wantLyric = false;
+                    v.evaluateJavascript(
+                            "typeof centerCur==='function' && centerCur()", null);
+                }
             }
         });
 
@@ -201,6 +210,7 @@ public class MainActivity extends Activity {
                 //    Android 8+ 会把调用方当后台应用，Termux 的 startService 直接被拒，
                 //    表现就是「调不起 Termux」。标记一下，等 onResume 再拉。
                 Log.i(TAG, "服务没在跑，标记待启动，等界面到前台");
+                splashMsg("正在检查曲库服务…");
                 launchWanted = true;
                 ui.post(new Runnable() {
                     @Override public void run() { startTermuxIfNeeded(); }
@@ -227,6 +237,7 @@ public class MainActivity extends Activity {
                 if (alive(wantPort)) { launching = false; load(wantPort); return; }
 
                 Log.i(TAG, "调 Termux 启动服务：" + dir + " @" + wantPort);
+                splashMsg("正在让 Termux 启动服务…");
                 boolean sent = false;
                 // startService 偶发被后台限制拦一次，退避重试 3 次
                 for (int k = 0; k < 3; k++) {
@@ -241,9 +252,12 @@ public class MainActivity extends Activity {
                     return;
                 }
 
+                splashMsg("服务正在启动，请稍等…");
                 for (int i = 0; i < 40; i++) {
                     sleep(500);
                     if (alive(wantPort)) { launching = false; load(wantPort); return; }
+                    // 每到整秒给一句带秒数的提示，让用户知道没卡死
+                    if (i % 2 == 1) splashMsg("服务正在启动… " + ((i + 1) / 2) + " 秒");
                 }
                 launching = false;
                 fail("等了 20 秒服务还没起来。");
@@ -255,10 +269,24 @@ public class MainActivity extends Activity {
      * 通过 Termux 的 RUN_COMMAND 执行启动脚本。
      * 用 bash -lc 是为了拿到 Termux 的 PATH（脚本里要 command -v python3）。
      * MUSIC_NO_BROWSER=1 —— 壳自己就是浏览器，别让脚本再弹一个。
+     *
+     * 关键：不能像早期那样 `exec sh 启动歌词工具.sh`。那样 Python 就活在
+     * Termux 的后台命令会话里，用户在 Termux 里 Ctrl+C 或手动 exit 会话，
+     * 服务跟着一起死，再进壳就唤不起。现在改成 setsid + nohup 让服务
+     * 脱离会话、独立成进程组，Termux 怎么折腾都不影响它。
+     * shell 末尾加 `&` 让 RUN_COMMAND 立刻返回，不用等 Python 退出。
      */
     private boolean launchTermux(String dir, int port) {
-        String cmd = "cd '" + dir.replace("'", "'\\''") + "' && "
-                   + "MUSIC_NO_BROWSER=1 exec sh 启动歌词工具.sh " + port;
+        // setsid 让服务脱离 Termux 的会话进程组；Termux 的 toybox 自带。
+        // 万一没有 setsid，退回 nohup + &，至少不会因为找不到命令而完全起不来。
+        String cmd = "cd '" + dir.replace("'", "'\\''") + "'; "
+                   + "if command -v setsid >/dev/null 2>&1; then "
+                   + "  MUSIC_NO_BROWSER=1 setsid nohup sh 启动歌词工具.sh " + port
+                   + " </dev/null >/dev/null 2>&1 & "
+                   + "else "
+                   + "  MUSIC_NO_BROWSER=1 nohup sh 启动歌词工具.sh " + port
+                   + " </dev/null >/dev/null 2>&1 & "
+                   + "fi";
         try {
             // action 必须显式写，只给 component 会被 RunCommandService 判为
             // "Invalid intent action to RunCommandService: null"
@@ -336,8 +364,30 @@ public class MainActivity extends Activity {
         web.loadDataWithBaseURL(null,
             "<!doctype html><meta name=viewport content='width=device-width'>"
           + "<style>body{background:#141414;color:#bbb;font:16px/1.8 system-ui;"
-          + "display:flex;align-items:center;justify-content:center;height:100vh;margin:0}</style>"
-          + "<div>正在连服务…</div>", "text/html", "UTF-8", null);
+          + "display:flex;align-items:center;justify-content:center;height:100vh;margin:0}"
+          + "#boot{text-align:center}#spin{width:34px;height:34px;margin:0 auto 14px;"
+          + "border:3px solid #333;border-top-color:#6af;border-radius:50%;"
+          + "animation:sp .8s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}"
+          + "#msg{font-size:14px;color:#9aa}</style>"
+          + "<div id=boot><div id=spin></div><div id=msg>正在连服务…</div></div>",
+            "text/html", "UTF-8", null);
+    }
+
+    /** 等待期间给一句人话，别让用户对着转圈猜是不是假按钮。 */
+    private void splashMsg(final String msg) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                web.evaluateJavascript(
+                    "var e=document.getElementById('msg');if(e)e.textContent="
+                        + quote(msg), null);
+            }
+        });
+    }
+
+    /** 把 Java 字符串转成 JS 字符串字面量（只用于 splash 的固定提示）。 */
+    private static String quote(String s) {
+        return "'" + s.replace("\\", "\\\\").replace("'", "\\'")
+                      .replace("\n", "\\n") + "'";
     }
 
     /**
@@ -412,6 +462,12 @@ public class MainActivity extends Activity {
             if (playing) ensureService();
             PlayerService svc = PlayerService.get();
             if (svc != null) svc.update(title, artist, playing, pos, dur);
+        }
+
+        /** 网页把当前歌的收藏状态报过来，通知卡片据此画亮/灭的星。 */
+        @JavascriptInterface
+        public void setFav(final boolean fav) {
+            PlayerService.putFav(fav);
         }
 
         @JavascriptInterface
@@ -498,6 +554,16 @@ public class MainActivity extends Activity {
         w.post(new Runnable() {
             @Override public void run() { w.evaluateJavascript(js, null); }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("lyric", false)) {
+            wantLyric = true;
+            web.evaluateJavascript("typeof centerCur==='function' && centerCur()", null);
+        }
     }
 
     @Override

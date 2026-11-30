@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 展开态播放卡片，仿 QQ 音乐：封面 + 歌名歌手 + 时间轴 + 五个按钮 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:orientation="vertical"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#252527"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:orientation="horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical">
+
+        <ImageView
+            android:id="@+id/art"
+            android:layout_width="62dp"
+            android:layout_height="62dp"
+            android:scaleType="fitCenter"
+            android:contentDescription="封面" />
+
+        <LinearLayout
+            android:orientation="vertical"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginLeft="10dp"
+            android:layout_marginRight="4dp">
+
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFF"
+                android:textSize="19sp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="曲库" />
+
+            <TextView
+                android:id="@+id/artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="#A8A8AE"
+                android:textSize="14sp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 时间轴：已播 / 总长 + 进度条 -->
+    <LinearLayout
+        android:orientation="horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/pos"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#B8B8BE"
+            android:textSize="12sp"
+            android:text="00:00" />
+
+        <ProgressBar
+            android:id="@+id/seek"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginLeft="8dp"
+            android:layout_marginRight="8dp"
+            android:max="1000"
+            android:progress="0"
+            android:indeterminate="false"
+            android:progressDrawable="@drawable/seek" />
+
+        <TextView
+            android:id="@+id/dur"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#B8B8BE"
+            android:textSize="12sp"
+            android:text="00:00" />
+    </LinearLayout>
+
+    <!-- 五个按钮：词 / 上一首 / 播放 / 下一首 / 收藏 -->
+    <LinearLayout
+        android:orientation="horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="center">
+
+        <ImageButton
+            android:id="@+id/btn_lyric"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:background="@null"
+            android:src="@android:drawable/ic_menu_edit"
+            android:scaleType="fitCenter"
+            android:contentDescription="歌词" />
+
+        <ImageButton
+            android:id="@+id/btn_prev"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:background="@null"
+            android:src="@android:drawable/ic_media_previous"
+            android:scaleType="fitCenter"
+            android:contentDescription="上一首" />
+
+        <ImageButton
+            android:id="@+id/btn_play"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:background="@null"
+            android:src="@android:drawable/ic_media_play"
+            android:scaleType="fitCenter"
+            android:contentDescription="播放或暂停" />
+
+        <ImageButton
+            android:id="@+id/btn_next"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:background="@null"
+            android:src="@android:drawable/ic_media_next"
+            android:scaleType="fitCenter"
+            android:contentDescription="下一首" />
+
+        <ImageButton
+            android:id="@+id/btn_fav"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:background="@null"
+            android:src="@android:drawable/btn_star_big_off"
+            android:scaleType="fitCenter"
+            android:contentDescription="收藏" />
+    </LinearLayout>
+</LinearLayout>
