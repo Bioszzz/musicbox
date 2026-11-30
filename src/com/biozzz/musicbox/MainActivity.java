@@ -65,12 +65,15 @@ public class MainActivity extends Activity {
     static final String TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash";
 
     static WebView web;
+    /** 安装回执是静态 receiver，ctx 是 application，弹不了对话框；从这里借 Activity。 */
+    static MainActivity inst;
     final Handler ui = new Handler(Looper.getMainLooper());
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        inst = this;
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -430,5 +433,11 @@ public class MainActivity extends Activity {
             return true;
         }
         return super.onKeyDown(code, e);
+    }
+
+    @Override
+    protected void onDestroy() {
+        inst = null;
+        super.onDestroy();
     }
 }

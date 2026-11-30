@@ -132,7 +132,7 @@ public class Updater {
                                    String ver, String url, String err) {
         if (err != null) {
             Log.w(TAG, "检查更新失败: " + err);
-            if (!silent) toast(act, "检查更新失败：" + err);
+            if (!silent) showError(act, "检查更新失败", err);
             return;
         }
         String cur = current(act);
@@ -162,17 +162,56 @@ public class Updater {
         return new File(act.getCacheDir(), "MusicBox-" + ver + ".apk");
     }
 
+    private static int dp(Context c, int v) {
+        return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    /** 失败原因要留在屏幕上让人看清，Toast 一闪而过等于没反馈。 */
+    static void showError(final Activity act, String title, String detail) {
+        try {
+            new AlertDialog.Builder(act)
+                    .setTitle(title)
+                    .setMessage(detail)
+                    .setPositiveButton("知道了", null)
+                    .show();
+        } catch (Throwable t) {
+            toast(act, title + "：" + detail);
+        }
+    }
+
     private static void fetch(final Activity act, final String ver, final String url) {
         // 上次下过就直接装，别重复下
         File f = apkFile(act, ver);
         if (f.isFile() && f.length() > 0) {
+            toast(act, "安装包已经在，正在准备安装…");
             install(act, f);
             return;
         }
 
+        // 下载框带真实进度。之前只有「请稍等…」，卡住还是在动根本分不清。
+        final android.widget.LinearLayout box = new android.widget.LinearLayout(act);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dp(act, 18);
+        box.setPadding(pad, pad, pad, pad);
+        final android.widget.TextView label = new android.widget.TextView(act);
+        label.setTextSize(14);
+        label.setText("准备下载…");
+        final android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                act, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setIndeterminate(true);
+        android.widget.LinearLayout.LayoutParams lp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(act, 10);
+        bar.setLayoutParams(lp);
+        box.addView(label);
+        box.addView(bar);
+
         final AlertDialog wait = new AlertDialog.Builder(act)
-                .setTitle("正在下载 " + ver)
-                .setMessage("请稍等…")
+                .setTitle("下载 " + ver)
+                .setView(box)
                 .setCancelable(false)
                 .create();
         wait.show();
@@ -181,26 +220,52 @@ public class Updater {
             @Override public void run() {
                 final File dst = apkFile(act, ver);
                 String err = null;
+                HttpURLConnection c = null;
                 try {
-                    HttpURLConnection c = open(url);
-                    if (c.getResponseCode() != 200)
-                        throw new IOException("HTTP " + c.getResponseCode());
+                    c = open(url);
+                    int code = c.getResponseCode();
+                    if (code != 200) throw new IOException("HTTP " + code);
+                    final int total = c.getContentLength();   // -1 = 服务端没给长度
                     InputStream in = c.getInputStream();
                     OutputStream out = new FileOutputStream(dst);
                     byte[] buf = new byte[16384];
+                    final long[] done = {0}, lastUi = {0};
                     int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done[0] += n;
+                        long now = System.currentTimeMillis();
+                        if (total > 0 && (now - lastUi[0] > 120 || done[0] >= total)) {
+                            lastUi[0] = now;
+                            final int pct = (int) Math.min(100, done[0] * 100 / total);
+                            act.runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    bar.setIndeterminate(false);
+                                    bar.setProgress(pct);
+                                    label.setText("已下载 " + pct + "%（"
+                                            + (done[0] / 1024) + " / " + (total / 1024) + " KB）");
+                                }
+                            });
+                        }
+                    }
                     out.close();
                     in.close();
+                    if (dst.length() == 0) throw new IOException("下载到的文件是空的");
                 } catch (Exception e) {
                     err = e.toString();
                     dst.delete();
+                } finally {
+                    if (c != null) c.disconnect();
                 }
                 final String fe = err;
                 act.runOnUiThread(new Runnable() {
                     @Override public void run() {
                         try { wait.dismiss(); } catch (Throwable t) { }
-                        if (fe != null) { toast(act, "下载失败：" + fe); return; }
+                        if (fe != null) {
+                            showError(act, "下载失败", fe);
+                            return;
+                        }
+                        toast(act, "下载完成，正在准备安装…");
                         install(act, dst);
                     }
                 });
@@ -232,6 +297,7 @@ public class Updater {
             return;
         }
 
+        toast(act, "正在提交安装，完成后系统会弹确认界面…");
         try {
             PackageInstaller pi = act.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(
@@ -251,8 +317,12 @@ public class Updater {
                 // ★ commit 必须在 session close 之前调，close 之后再 commit 会抛
                 //   "Session was closed"。
                 Intent done = new Intent(ACTION_RESULT).setPackage(act.getPackageName());
+                // ★ 必须 FLAG_MUTABLE：系统安装器要往这个回执里塞 EXTRA_STATUS
+                //   和「确认安装」界面的 Intent。设成 IMMUTABLE 这些附加数据全被丢掉，
+                //   回执收到的是空 intent —— 不弹安装界面，也没有失败原因。
+                //   API 30 及以下默认可变，不用（也没有）这个标记。
                 int fl = PendingIntent.FLAG_UPDATE_CURRENT;
-                if (Build.VERSION.SDK_INT >= 23) fl |= PendingIntent.FLAG_IMMUTABLE;
+                if (Build.VERSION.SDK_INT >= 31) fl |= PendingIntent.FLAG_MUTABLE;
                 PendingIntent cb = PendingIntent.getBroadcast(act, 0, done, fl);
                 s.commit(cb.getIntentSender());
             } finally {
@@ -261,7 +331,7 @@ public class Updater {
             Log.i(TAG, "已提交安装 " + apk.getName());
         } catch (Exception e) {
             Log.e(TAG, "安装失败: " + e);
-            toast(act, "安装失败：" + e);
+            showError(act, "安装失败", String.valueOf(e));
         }
     }
 
