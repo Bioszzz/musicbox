@@ -69,6 +69,13 @@ public class MainActivity extends Activity {
     static MainActivity inst;
     final Handler ui = new Handler(Looper.getMainLooper());
 
+    /** bootstrap 扫到没服务时置位，等界面真正到前台再去拉 Termux。 */
+    private volatile boolean launchWanted = false;
+    /** 防止 onResume 和 bootstrap 同时触发两次拉起。 */
+    private volatile boolean launching = false;
+    /** 界面在前台时才允许 startService，否则 Android 8+ 按「后台应用」拒掉。 */
+    private volatile boolean resumed = false;
+
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle b) {
@@ -190,25 +197,58 @@ public class MainActivity extends Activity {
                     }
                 }
 
-                // 2) 没跑，让 Termux 起
+                // 2) 没跑，但不要在这里直接 startService。onCreate 阶段界面还没到前台，
+                //    Android 8+ 会把调用方当后台应用，Termux 的 startService 直接被拒，
+                //    表现就是「调不起 Termux」。标记一下，等 onResume 再拉。
+                Log.i(TAG, "服务没在跑，标记待启动，等界面到前台");
+                launchWanted = true;
+                ui.post(new Runnable() {
+                    @Override public void run() { startTermuxIfNeeded(); }
+                });
+            }
+        }, "bootstrap").start();
+    }
+
+    /**
+     * 界面到前台后，把标记的服务真正拉起来。
+     * bootstrap 和 onResume 都会调，用 launching 防止重复。
+     */
+    private void startTermuxIfNeeded() {
+        if (!launchWanted || launching || !resumed) return;
+        launching = true;
+        launchWanted = false;
+
+        final String dir = prefs().getString("dir", DEF_DIR);
+        final int wantPort = prefs().getInt("port", DEF_PORT);
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                // 等界面的这一会儿，服务可能已经被用户手工起好了，再探一次
+                if (alive(wantPort)) { launching = false; load(wantPort); return; }
+
                 Log.i(TAG, "调 Termux 启动服务：" + dir + " @" + wantPort);
-                boolean sent = launchTermux(dir, wantPort);
+                boolean sent = false;
+                // startService 偶发被后台限制拦一次，退避重试 3 次
+                for (int k = 0; k < 3; k++) {
+                    sent = launchTermux(dir, wantPort);
+                    if (sent) break;
+                    Log.w(TAG, "第 " + (k + 1) + " 次调 Termux 失败，退避重试");
+                    sleep(400);
+                }
                 if (!sent) {
+                    launching = false;
                     fail("调不起 Termux。");
                     return;
                 }
 
-                // 3) 等它起来（最多 20 秒）
                 for (int i = 0; i < 40; i++) {
                     sleep(500);
-                    if (alive(wantPort)) {
-                        load(wantPort);
-                        return;
-                    }
+                    if (alive(wantPort)) { launching = false; load(wantPort); return; }
                 }
+                launching = false;
                 fail("等了 20 秒服务还没起来。");
             }
-        }, "bootstrap").start();
+        }, "start-termux").start();
     }
 
     /**
@@ -278,7 +318,7 @@ public class MainActivity extends Activity {
 
     private void fail(final String why) {
         ui.post(new Runnable() {
-            @Override public void run() { showError(why); }
+            @Override public void run() { showSetup("服务没起来", why); }
         });
     }
 
@@ -300,10 +340,19 @@ public class MainActivity extends Activity {
           + "<div>正在连服务…</div>", "text/html", "UTF-8", null);
     }
 
-    private void showError(String why) {
+    /**
+     * 连接设置页。启动失败时显示错误原因，从设置里主动打开时 why 传 null。
+     * 两种入口共用同一张表单，改目录/端口后走同一个「重试」。
+     */
+    private void showSetup(String title, String why) {
         SharedPreferences sp = prefs();
         String dir = sp.getString("dir", DEF_DIR);
         int port = sp.getInt("port", DEF_PORT);
+
+        String errLine = (why == null || why.isEmpty())
+                ? "<p style='color:#8a8a8a;font-size:13px;margin:0 0 18px'>"
+                  + "改完点重试，壳会按新目录/端口重新拉起服务。</p>"
+                : "<p class=err>" + esc(why) + "</p>";
 
         String html =
             "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -322,7 +371,7 @@ public class MainActivity extends Activity {
           + "padding:13px;border-radius:9px;font-size:16px}"
           + "ol{padding-left:20px;margin:8px 0 0}li{margin:6px 0}"
           + "</style>"
-          + "<h2>服务没起来</h2><p class=err>" + esc(why) + "</p>"
+          + "<h2>" + esc(title) + "</h2>" + errLine
           + "<div class=box>"
           + "<p style='margin:0;font-size:13px;color:#8a8a8a'>壳会去 Termux 里执行启动脚本，需要：</p>"
           + "<ol>"
@@ -335,6 +384,10 @@ public class MainActivity extends Activity {
           + "<label>项目目录</label><input id=dir value='" + esc(dir) + "'>"
           + "<label>端口</label><input id=port type=number value='" + port + "'>"
           + "<button onclick='go()'>重试</button>"
+          + (why == null
+                ? "<button onclick='NativeBridge.backToPlayer()' "
+                  + "style='background:#2a2a2a;margin-top:8px'>返回曲库</button>"
+                : "")
           + "</div>"
           + "<script>function go(){NativeBridge.retry(document.getElementById('dir').value,"
           + "document.getElementById('port').value)}</script>";
@@ -392,6 +445,14 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** 设置里点「连接设置」：主动打开目录/端口配置页 */
+        @JavascriptInterface
+        public void openSetup() {
+            ui.post(new Runnable() {
+                @Override public void run() { showSetup("连接设置", null); }
+            });
+        }
+
         /** 错误页点了重试：存下新的目录/端口，重新走一遍启动流程 */
         @JavascriptInterface
         public void retry(final String dir, final String portStr) {
@@ -400,8 +461,21 @@ public class MainActivity extends Activity {
             if (p < 1 || p > 65535) p = DEF_PORT;
             prefs().edit().putString("dir", dir.trim()).putInt("port", p).apply();
             Log.i(TAG, "重试 dir=" + dir + " port=" + p);
+            // 换了配置，旧的「已在跑」判断作废，允许重新拉一次
+            launching = false;
             showSplash();
             bootstrap();
+        }
+
+        /** 配置页点「返回曲库」：服务没动，直接重载回页面 */
+        @JavascriptInterface
+        public void backToPlayer() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    int p = prefs().getInt("port", DEF_PORT);
+                    load(p);
+                }
+            });
         }
     }
 
@@ -424,6 +498,20 @@ public class MainActivity extends Activity {
         w.post(new Runnable() {
             @Override public void run() { w.evaluateJavascript(js, null); }
         });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        // bootstrap 可能先于 onResume 扫完并 post 了任务；到这里界面已前台，补一次触发
+        startTermuxIfNeeded();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
     }
 
     @Override
