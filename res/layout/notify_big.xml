@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 展开态播放卡片，仿 QQ 音乐：封面 + 歌名歌手 + 时间轴 + 五个按钮 -->
+<!-- 展开态播放卡片，仿 QQ 音乐：封面 + 歌名歌手 + 投屏 + 时间轴 + 五个按钮 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:orientation="vertical"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="#252527"
-    android:padding="12dp">
+    android:background="@drawable/card_bg"
+    android:padding="16dp">
 
+    <!-- 第一行：封面 + 歌名歌手 + 右上角投屏 -->
     <LinearLayout
         android:orientation="horizontal"
         android:layout_width="match_parent"
@@ -16,8 +17,8 @@
 
         <ImageView
             android:id="@+id/art"
-            android:layout_width="62dp"
-            android:layout_height="62dp"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
             android:scaleType="fitCenter"
             android:contentDescription="封面" />
 
@@ -26,15 +27,16 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginLeft="10dp"
-            android:layout_marginRight="4dp">
+            android:layout_marginLeft="14dp"
+            android:layout_marginRight="8dp">
 
             <TextView
                 android:id="@+id/title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:textColor="#FFFFFF"
-                android:textSize="19sp"
+                android:textSize="22sp"
+                android:textStyle="bold"
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:text="曲库" />
@@ -43,39 +45,47 @@
                 android:id="@+id/artist"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:textColor="#A8A8AE"
-                android:textSize="14sp"
+                android:layout_marginTop="4dp"
+                android:textColor="#9A9AA0"
+                android:textSize="16sp"
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:text="" />
         </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/btn_cast"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/cast_bg"
+            android:scaleType="fitCenter"
+            android:contentDescription="投屏" />
     </LinearLayout>
 
-    <!-- 时间轴：已播 / 总长 + 进度条 -->
+    <!-- 时间轴 -->
     <LinearLayout
         android:orientation="horizontal"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="18dp"
         android:gravity="center_vertical">
 
         <TextView
             android:id="@+id/pos"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="#B8B8BE"
-            android:textSize="12sp"
+            android:textColor="#A8A8AE"
+            android:textSize="14sp"
             android:text="00:00" />
 
         <ProgressBar
             android:id="@+id/seek"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="6dp"
             android:layout_weight="1"
-            android:layout_marginLeft="8dp"
-            android:layout_marginRight="8dp"
+            android:layout_marginLeft="10dp"
+            android:layout_marginRight="10dp"
             android:max="1000"
             android:progress="0"
             android:indeterminate="false"
@@ -85,8 +95,8 @@
             android:id="@+id/dur"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="#B8B8BE"
-            android:textSize="12sp"
+            android:textColor="#A8A8AE"
+            android:textSize="14sp"
             android:text="00:00" />
     </LinearLayout>
 
@@ -95,56 +105,51 @@
         android:orientation="horizontal"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="14dp"
         android:gravity="center">
 
         <ImageButton
             android:id="@+id/btn_lyric"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="52dp"
             android:layout_weight="1"
             android:background="@null"
-            android:src="@android:drawable/ic_menu_edit"
             android:scaleType="fitCenter"
             android:contentDescription="歌词" />
 
         <ImageButton
             android:id="@+id/btn_prev"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="52dp"
             android:layout_weight="1"
             android:background="@null"
-            android:src="@android:drawable/ic_media_previous"
             android:scaleType="fitCenter"
             android:contentDescription="上一首" />
 
         <ImageButton
             android:id="@+id/btn_play"
             android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_weight="1"
+            android:layout_height="56dp"
+            android:layout_weight="1.2"
             android:background="@null"
-            android:src="@android:drawable/ic_media_play"
             android:scaleType="fitCenter"
             android:contentDescription="播放或暂停" />
 
         <ImageButton
             android:id="@+id/btn_next"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="52dp"
             android:layout_weight="1"
             android:background="@null"
-            android:src="@android:drawable/ic_media_next"
             android:scaleType="fitCenter"
             android:contentDescription="下一首" />
 
         <ImageButton
             android:id="@+id/btn_fav"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="52dp"
             android:layout_weight="1"
             android:background="@null"
-            android:src="@android:drawable/btn_star_big_off"
             android:scaleType="fitCenter"
             android:contentDescription="收藏" />
     </LinearLayout>

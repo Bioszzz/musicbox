@@ -8,10 +8,12 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.Path;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -42,25 +44,31 @@ public class PlayerService extends Service {
     private static PlayerService inst;
     private MediaSession session;
     private NotificationManager nm;
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private String curTitle = "曲库", curArtist = "";
     private boolean curPlaying = false, curFav = false;
     private long curPosMs = 0, curDurMs = 0;
     private String artFor = null;
     private Bitmap artBmp = null;
+    /** 真实封面（从 mp3 内嵌封面下载），按 URL 缓存。artBmp 是它的兜底首字图。 */
+    private String realArtUrl = null;
+    private Bitmap realArt = null;
 
     /** 网页上报时服务可能还没 onCreate，状态先落这儿，服务起来再补一次。 */
-    private static String pTitle = "曲库", pArtist = "";
+    private static String pTitle = "曲库", pArtist = "", pCover = null;
     private static boolean pPlaying = false, pFav = false, pHasPending = false;
     private static double pPos = 0, pDur = 0;
 
     static PlayerService get() { return inst; }
 
-    static void put(String title, String artist, boolean playing, double pos, double dur) {
+    static void put(String title, String artist, boolean playing, double pos, double dur,
+                    String cover) {
         pTitle = (title == null || title.isEmpty()) ? "曲库" : title;
         pArtist = (artist == null) ? "" : artist;
         pPlaying = playing;
         pPos = pos;
         pDur = dur;
+        pCover = (cover == null || cover.isEmpty()) ? null : cover;
         pHasPending = true;
     }
 
@@ -126,12 +134,15 @@ public class PlayerService extends Service {
         curPosMs = (long) (pos * 1000);
         curDurMs = (long) (dur * 1000);
 
+        // 封面换了就异步拉一次，拉回来再刷一帧卡片
+        if (pCover != null && !pCover.equals(realArtUrl)) loadCover(pCover);
+
         MediaMetadata.Builder m = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, curTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, curArtist)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, "曲库")
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, curDurMs);
-        Bitmap art = makeArt(curTitle);
+        Bitmap art = currentArt();
         if (art != null) m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
 
         session.setMetadata(m.build());
@@ -152,7 +163,61 @@ public class PlayerService extends Service {
         }
     }
 
-    /** 现场画一张封面：深色渐变底 + 歌名首字。避免依赖本地图片被拦。 */
+    /** 当前该显示的封面：真实封面优先，没拉到就用首字兜底图。 */
+    private Bitmap currentArt() {
+        Bitmap a = realArt;
+        return a != null ? a : makeArt(curTitle);
+    }
+
+    /** 异步下载网页报上来的内嵌封面，解码后缓存。URL 没变就不重复拉。 */
+    private void loadCover(final String url) {
+        realArtUrl = url;
+        realArt = null;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                Bitmap got = null;
+                try {
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                            new java.net.URL(url).openConnection();
+                    c.setConnectTimeout(4000);
+                    c.setReadTimeout(6000);
+                    if (c.getResponseCode() == 200) {
+                        Bitmap raw = BitmapFactory.decodeStream(c.getInputStream());
+                        c.disconnect();
+                        if (raw != null) got = round(raw);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "cover load fail: " + t);
+                }
+                final Bitmap bmp = got;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!url.equals(realArtUrl)) return;  // 期间又切歌了，丢弃
+                        realArt = bmp;
+                        if (inst != null && pHasPending)
+                            inst.update(pTitle, pArtist, pPlaying, pPos, pDur);
+                    }
+                });
+            }
+        }, "cover").start();
+    }
+
+    /** 把方图裁成圆角，QQ 音乐封面是圆的。 */
+    private static Bitmap round(Bitmap src) {
+        int w = src.getWidth(), h = src.getHeight();
+        int s = Math.min(w, h);
+        Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float r = s * 0.12f;
+        Path path = new Path();
+        path.addRoundRect(new android.graphics.RectF(0, 0, s, s), r, r, Path.Direction.CW);
+        c.clipPath(path);
+        c.drawBitmap(src, (s - w) / 2f, (s - h) / 2f, p);
+        return out;
+    }
+
+    /** 现场画一张封面：深色渐变底 + 歌名首字。没内嵌封面时兜底。 */
     private Bitmap makeArt(String title) {
         if (artBmp != null && title != null && title.equals(artFor)) return artBmp;
         try {
@@ -173,12 +238,100 @@ public class PlayerService extends Service {
             p.getTextBounds(ch, 0, ch.length(), r);
             c.drawText(ch, S / 2f, S / 2f - r.exactCenterY(), p);
             artFor = title;
-            artBmp = bmp;
-            return bmp;
+            artBmp = round(bmp);
+            return artBmp;
         } catch (Throwable t) {
             Log.w(TAG, "art fail: " + t);
             return null;
         }
+    }
+
+    /* ===== 自绘图标：视觉照搬 QQ 音乐，素材全用 Canvas 画，不依赖系统老图标 ===== */
+    private static final int IC_PLAY = 1, IC_PAUSE = 2, IC_PREV = 3, IC_NEXT = 4,
+            IC_HEART = 5, IC_HEART_ON = 6, IC_WORD = 7, IC_CAST = 8;
+
+    private static Bitmap icon(int kind) {
+        int S = 96;
+        Bitmap b = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.WHITE);
+        p.setStyle(Paint.Style.FILL);
+        switch (kind) {
+            case IC_PLAY: {
+                Path pa = new Path();
+                pa.moveTo(32, 20); pa.lineTo(32, 76); pa.lineTo(82, 48); pa.close();
+                c.drawPath(pa, p);
+                break;
+            }
+            case IC_PAUSE: {
+                c.drawRoundRect(new android.graphics.RectF(28, 20, 44, 76), 5, 5, p);
+                c.drawRoundRect(new android.graphics.RectF(56, 20, 72, 76), 5, 5, p);
+                break;
+            }
+            case IC_PREV: {
+                c.drawRoundRect(new android.graphics.RectF(24, 22, 32, 74), 3, 3, p);
+                Path pa = new Path();
+                pa.moveTo(84, 22); pa.lineTo(84, 74); pa.lineTo(40, 48); pa.close();
+                c.drawPath(pa, p);
+                break;
+            }
+            case IC_NEXT: {
+                Path pa = new Path();
+                pa.moveTo(12, 22); pa.lineTo(12, 74); pa.lineTo(56, 48); pa.close();
+                c.drawPath(pa, p);
+                c.drawRoundRect(new android.graphics.RectF(64, 22, 72, 74), 3, 3, p);
+                break;
+            }
+            case IC_WORD: {
+                p.setTextSize(60);
+                p.setTextAlign(Paint.Align.CENTER);
+                Rect r = new Rect();
+                p.getTextBounds("词", 0, 1, r);
+                c.drawText("词", S / 2f, S / 2f - r.exactCenterY(), p);
+                break;
+            }
+            case IC_HEART:
+            case IC_HEART_ON: {
+                Path pa = heartPath(S);
+                if (kind == IC_HEART_ON) {
+                    c.drawPath(pa, p);
+                } else {
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(7);
+                    c.drawPath(pa, p);
+                }
+                break;
+            }
+            case IC_CAST: {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(6);
+                c.drawCircle(48, 48, 12, p);
+                p.setStrokeWidth(5);
+                android.graphics.RectF a1 = new android.graphics.RectF(22, 22, 74, 74);
+                android.graphics.RectF a2 = new android.graphics.RectF(10, 10, 86, 86);
+                c.drawArc(a1, -55, 110, false, p);
+                c.drawArc(a2, -55, 110, false, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(48, 48, 5, p);
+                break;
+            }
+        }
+        return b;
+    }
+
+    /** 贝塞尔画一颗爱心。 */
+    private static Path heartPath(int s) {
+        Path p = new Path();
+        float w = s * 0.78f, h = s * 0.72f;
+        float x = (s - w) / 2f, y = s * 0.18f;
+        p.moveTo(x + w / 2f, y + h * 0.28f);
+        p.cubicTo(x + w / 2f, y + h * 0.10f, x, y - h * 0.05f, x, y + h * 0.30f);
+        p.cubicTo(x, y + h * 0.58f, x + w / 2f, y + h * 0.82f, x + w / 2f, y + h);
+        p.cubicTo(x + w / 2f, y + h * 0.82f, x + w, y + h * 0.58f, x + w, y + h * 0.30f);
+        p.cubicTo(x + w, y - h * 0.05f, x + w / 2f, y + h * 0.10f, x + w / 2f, y + h * 0.28f);
+        p.close();
+        return p;
     }
 
     private PendingIntent act(String a) {
@@ -204,7 +357,7 @@ public class PlayerService extends Service {
 
     /** 填充一张卡片布局：收起态和展开态共用一套数据绑定。 */
     private RemoteViews fill(RemoteViews rv, boolean big) {
-        Bitmap art = makeArt(curTitle);
+        Bitmap art = currentArt();
         if (art != null) rv.setImageViewBitmap(R.id.art, art);
 
         rv.setTextViewText(R.id.title, curTitle);
@@ -218,23 +371,19 @@ public class PlayerService extends Service {
             rv.setTextViewText(R.id.pos, mmss(curPosMs));
             rv.setTextViewText(R.id.dur, mmss(curDurMs));
             rv.setOnClickPendingIntent(R.id.btn_lyric, lyricIntent());
-            rv.setImageViewResource(R.id.btn_fav,
-                    curFav ? android.R.drawable.btn_star_big_on
-                           : android.R.drawable.btn_star_big_off);
+            rv.setImageViewBitmap(R.id.btn_lyric, icon(IC_WORD));
+            rv.setImageViewBitmap(R.id.btn_fav, icon(curFav ? IC_HEART_ON : IC_HEART));
             rv.setOnClickPendingIntent(R.id.btn_fav, act("fav"));
-            // 图标统一染白，跟深色卡片一致
-            rv.setInt(R.id.btn_lyric, "setColorFilter", Color.WHITE);
-            rv.setInt(R.id.btn_fav, "setColorFilter", Color.WHITE);
+            rv.setImageViewBitmap(R.id.btn_cast, icon(IC_CAST));
+            rv.setOnClickPendingIntent(R.id.btn_cast, lyricIntent());
         }
 
-        rv.setImageViewResource(R.id.btn_play,
-                curPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+        rv.setImageViewBitmap(R.id.btn_play, icon(curPlaying ? IC_PAUSE : IC_PLAY));
         rv.setOnClickPendingIntent(R.id.btn_play, act(curPlaying ? "pause" : "play"));
+        rv.setImageViewBitmap(R.id.btn_prev, icon(IC_PREV));
+        rv.setImageViewBitmap(R.id.btn_next, icon(IC_NEXT));
         rv.setOnClickPendingIntent(R.id.btn_prev, act("prev"));
         rv.setOnClickPendingIntent(R.id.btn_next, act("next"));
-        rv.setInt(R.id.btn_play, "setColorFilter", Color.WHITE);
-        rv.setInt(R.id.btn_prev, "setColorFilter", Color.WHITE);
-        rv.setInt(R.id.btn_next, "setColorFilter", Color.WHITE);
         return rv;
     }
 

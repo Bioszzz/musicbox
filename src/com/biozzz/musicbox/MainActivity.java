@@ -455,10 +455,11 @@ public class MainActivity extends Activity {
     private class Bridge {
         @JavascriptInterface
         public void report(final String title, final String artist,
-                           final boolean playing, final double pos, final double dur) {
+                           final boolean playing, final double pos, final double dur,
+                           final String cover) {
             // 先落状态再拉服务：服务是异步起来的，第一次 report 时它多半还是 null，
             // 直接下发会丢，卡片就永远不出现。
-            PlayerService.put(title, artist, playing, pos, dur);
+            PlayerService.put(title, artist, playing, pos, dur, cover);
             if (playing) ensureService();
             PlayerService svc = PlayerService.get();
             if (svc != null) svc.update(title, artist, playing, pos, dur);

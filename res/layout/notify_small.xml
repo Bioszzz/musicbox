@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 收起态：QQ 音乐那样紧凑一行，带细进度条 -->
+<!-- 收起态：紧凑一行，封面 + 歌名歌手 + 细进度条 + 三个按钮 -->
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="#252527"
+    android:background="@drawable/card_bg"
     android:padding="8dp">
 
     <ImageView
         android:id="@+id/art"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:layout_alignParentLeft="true"
         android:layout_centerVertical="true"
         android:scaleType="fitCenter"
@@ -22,9 +22,10 @@
         android:layout_height="wrap_content"
         android:layout_toRightOf="@id/art"
         android:layout_toLeftOf="@id/btn_play"
-        android:layout_marginLeft="8dp"
+        android:layout_marginLeft="10dp"
         android:textColor="#FFFFFF"
-        android:textSize="14sp"
+        android:textSize="15sp"
+        android:textStyle="bold"
         android:maxLines="1"
         android:ellipsize="end"
         android:text="曲库" />
@@ -36,8 +37,8 @@
         android:layout_below="@id/title"
         android:layout_toRightOf="@id/art"
         android:layout_toLeftOf="@id/btn_play"
-        android:layout_marginLeft="8dp"
-        android:textColor="#A8A8AE"
+        android:layout_marginLeft="10dp"
+        android:textColor="#9A9AA0"
         android:textSize="12sp"
         android:maxLines="1"
         android:ellipsize="end"
@@ -51,7 +52,7 @@
         android:layout_below="@id/artist"
         android:layout_toRightOf="@id/art"
         android:layout_toLeftOf="@id/btn_play"
-        android:layout_marginLeft="8dp"
+        android:layout_marginLeft="10dp"
         android:layout_marginTop="4dp"
         android:max="1000"
         android:progress="0"
@@ -60,34 +61,31 @@
 
     <ImageButton
         android:id="@+id/btn_prev"
-        android:layout_width="34dp"
-        android:layout_height="40dp"
+        android:layout_width="36dp"
+        android:layout_height="44dp"
         android:layout_toLeftOf="@id/btn_play"
         android:layout_centerVertical="true"
         android:background="@null"
-        android:src="@android:drawable/ic_media_previous"
         android:scaleType="fitCenter"
         android:contentDescription="上一首" />
 
     <ImageButton
         android:id="@+id/btn_play"
-        android:layout_width="40dp"
-        android:layout_height="44dp"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
         android:layout_toLeftOf="@id/btn_next"
         android:layout_centerVertical="true"
         android:background="@null"
-        android:src="@android:drawable/ic_media_play"
         android:scaleType="fitCenter"
         android:contentDescription="播放或暂停" />
 
     <ImageButton
         android:id="@+id/btn_next"
-        android:layout_width="34dp"
-        android:layout_height="40dp"
+        android:layout_width="36dp"
+        android:layout_height="44dp"
         android:layout_alignParentRight="true"
         android:layout_centerVertical="true"
         android:background="@null"
-        android:src="@android:drawable/ic_media_next"
         android:scaleType="fitCenter"
         android:contentDescription="下一首" />
 </RelativeLayout>
