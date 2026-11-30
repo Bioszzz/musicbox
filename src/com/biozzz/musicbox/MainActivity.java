@@ -2,8 +2,10 @@ package com.biozzz.musicbox;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -13,6 +15,9 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -78,6 +83,68 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView v, String url) {
                 Log.i(TAG, "page loaded: " + url);
+            }
+        });
+
+        // JS 的 alert/confirm/prompt 在 WebView 里默认被直接吞掉（当「取消」返回）。
+        // 不接这个：退出、删歌单、改名、新建歌单的确认框全都不弹。
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onJsAlert(WebView v, String url, String msg, final JsResult r) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("曲库")
+                        .setMessage(msg)
+                        .setPositiveButton("好", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { r.confirm(); }
+                        })
+                        .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                            @Override public void onCancel(DialogInterface d) { r.cancel(); }
+                        })
+                        .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView v, String url, String msg, final JsResult r) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("曲库")
+                        .setMessage(msg)
+                        .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { r.confirm(); }
+                        })
+                        .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { r.cancel(); }
+                        })
+                        .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                            @Override public void onCancel(DialogInterface d) { r.cancel(); }
+                        })
+                        .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsPrompt(WebView v, String url, String msg, String def,
+                                      final JsPromptResult r) {
+                final android.widget.EditText input = new android.widget.EditText(MainActivity.this);
+                input.setText(def == null ? "" : def);
+                input.setSelection(input.getText().length());
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("曲库")
+                        .setMessage(msg)
+                        .setView(input)
+                        .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                r.confirm(input.getText().toString());
+                            }
+                        })
+                        .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { r.cancel(); }
+                        })
+                        .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                            @Override public void onCancel(DialogInterface d) { r.cancel(); }
+                        })
+                        .show();
+                return true;
             }
         });
 
@@ -308,6 +375,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String shellVersion() {
             return Updater.current(MainActivity.this);
+        }
+
+        /** 网页点退出：本地曲库服务已经停了，这里停前台服务并关掉应用。 */
+        @JavascriptInterface
+        public void exit() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    try { stopService(new Intent(MainActivity.this, PlayerService.class)); }
+                    catch (Throwable t) { Log.w(TAG, "停服务失败: " + t); }
+                    finish();
+                }
+            });
         }
 
         /** 错误页点了重试：存下新的目录/端口，重新走一遍启动流程 */

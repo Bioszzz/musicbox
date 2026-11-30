@@ -207,6 +207,13 @@ public class PlayerService extends Service {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(prev).addAction(pp).addAction(next);
 
+        // 通知/锁屏卡片上的进度条。网页每秒上报一次播放位置，这里跟着走。
+        // 时长还没拿到就不设，免得出现一条假进度。
+        if (curDurMs > 0) {
+            b.setProgress((int) Math.min(Integer.MAX_VALUE, curDurMs),
+                    (int) Math.max(0, Math.min(curPosMs, curDurMs)), false);
+        }
+
         if (Build.VERSION.SDK_INT >= 21) {
             Notification.MediaStyle st = new Notification.MediaStyle()
                     .setMediaSession(session.getSessionToken())
