@@ -393,7 +393,10 @@ public class PlayerService extends Service {
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, flags);
 
-        RemoteViews small = fill(new RemoteViews(getPackageName(), R.layout.notify_small), false);
+        // 只发一张大卡：收起态也用 big 布局。华为锁屏会拿 customContentView 去画，
+        // 之前小卡被画到锁屏上，才出现「QQ 音乐大卡 / 我们小卡」的落差。
+        // 两处各建一个实例，不复用同一个 RemoteViews 对象。
+        RemoteViews small = fill(new RemoteViews(getPackageName(), R.layout.notify_big), true);
         RemoteViews big = fill(new RemoteViews(getPackageName(), R.layout.notify_big), true);
 
         Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
@@ -409,7 +412,7 @@ public class PlayerService extends Service {
                 .setOngoing(curPlaying)
                 .setShowWhen(false)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setCustomContentView(small)
+                .setCustomContentView(big)
                 .setCustomBigContentView(big);
 
         // DecoratedMediaCustomViewStyle 才是「自定义布局 + 媒体会话」的正规组合。
