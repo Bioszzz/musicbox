@@ -202,18 +202,25 @@ public class PlayerService extends Service {
         }, "cover").start();
     }
 
-    /** 把方图裁成圆角，QQ 音乐封面是圆的。 */
+    /** 封面方形居中裁切 + 圆角 + 缩到 256px。
+     *  必须先缩：ID3 里的 JPEG 常是 1920x1080 甚至 2560x1440，解码成 ARGB 是 8~14MB，
+     *  塞进 RemoteViews/MediaSession 会撑爆 Binder，整条通知直接消失。
+     *  卡片上只画 72dp，256px 足够清晰，内存降到 0.25MB。 */
     private static Bitmap round(Bitmap src) {
         int w = src.getWidth(), h = src.getHeight();
         int s = Math.min(w, h);
-        Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        final int OUT = 256;
+        Bitmap out = Bitmap.createBitmap(OUT, OUT, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        float r = s * 0.12f;
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        float r = OUT * 0.12f;
         Path path = new Path();
-        path.addRoundRect(new android.graphics.RectF(0, 0, s, s), r, r, Path.Direction.CW);
+        path.addRoundRect(new android.graphics.RectF(0, 0, OUT, OUT), r, r, Path.Direction.CW);
         c.clipPath(path);
-        c.drawBitmap(src, (s - w) / 2f, (s - h) / 2f, p);
+        android.graphics.Rect srcRect = new android.graphics.Rect((w - s) / 2, (h - s) / 2,
+                                                                  (w - s) / 2 + s, (h - s) / 2 + s);
+        android.graphics.RectF dstRect = new android.graphics.RectF(0, 0, OUT, OUT);
+        c.drawBitmap(src, srcRect, dstRect, p);
         return out;
     }
 
@@ -396,8 +403,9 @@ public class PlayerService extends Service {
         // 只发一张大卡：收起态也用 big 布局。华为锁屏会拿 customContentView 去画，
         // 之前小卡被画到锁屏上，才出现「QQ 音乐大卡 / 我们小卡」的落差。
         // 两处各建一个实例，不复用同一个 RemoteViews 对象。
-        RemoteViews small = fill(new RemoteViews(getPackageName(), R.layout.notify_big), true);
-        RemoteViews big = fill(new RemoteViews(getPackageName(), R.layout.notify_big), true);
+        // 收起态和展开态各用一个 RemoteViews 实例，不复用同一对象。
+        RemoteViews collapsed = fill(new RemoteViews(getPackageName(), R.layout.notify_big), true);
+        RemoteViews expanded = fill(new RemoteViews(getPackageName(), R.layout.notify_big), true);
 
         Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
                 ? new Notification.Builder(this, CH)
@@ -412,8 +420,8 @@ public class PlayerService extends Service {
                 .setOngoing(curPlaying)
                 .setShowWhen(false)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setCustomContentView(big)
-                .setCustomBigContentView(big);
+                .setCustomContentView(collapsed)
+                .setCustomBigContentView(expanded);
 
         // DecoratedMediaCustomViewStyle 才是「自定义布局 + 媒体会话」的正规组合。
         // 光设 MediaStyle 会把上面两张自定义视图冲掉，进度条就没了。

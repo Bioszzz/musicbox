@@ -6,7 +6,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/card_bg"
-    android:padding="16dp">
+    android:padding="12dp">
 
     <!-- 第一行：封面 + 歌名歌手 + 右上角投屏 -->
     <LinearLayout
@@ -17,8 +17,8 @@
 
         <ImageView
             android:id="@+id/art"
-            android:layout_width="72dp"
-            android:layout_height="72dp"
+            android:layout_width="64dp"
+            android:layout_height="64dp"
             android:scaleType="fitCenter"
             android:contentDescription="封面" />
 
@@ -67,7 +67,7 @@
         android:orientation="horizontal"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="18dp"
+        android:layout_marginTop="12dp"
         android:gravity="center_vertical">
 
         <TextView
@@ -105,7 +105,7 @@
         android:orientation="horizontal"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="8dp"
         android:gravity="center">
 
         <ImageButton
