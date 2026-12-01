@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -58,6 +59,9 @@ public class MainActivity extends Activity {
 
     // ---- Termux RUN_COMMAND 的契约（Termux ≥ 0.109）----
     static final String TERMUX_RUN_ACTION = "com.termux.RUN_COMMAND";
+    /** 新版 Termux（0.118+）把 RUN_COMMAND 改成 danger 级，必须运行时申请。 */
+    static final String PERM_RUN = "com.termux.permission.RUN_COMMAND";
+    static final int REQ_RUN = 2;
     static final String TERMUX_RUN_SVC = "com.termux/com.termux.app.RunCommandService";
     static final String X_PATH   = "com.termux.RUN_COMMAND_PATH";
     static final String X_ARGV   = "com.termux.RUN_COMMAND_ARGUMENTS";
@@ -180,6 +184,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
         }
+        // Termux 新版把 RUN_COMMAND 变成 danger 级权限：manifest 里声明没用，
+        // 必须运行时申请，否则 startService 抛 SecurityException（「调不起 Termux」）。
+        requestRunPermission();
 
         // 开机 5 秒后静默查一次新版。没新版不吭声，有新版才弹框。
         // 放 5 秒是等网页加载完、别跟启动抢。
@@ -229,6 +236,12 @@ public class MainActivity extends Activity {
      */
     private void startTermuxIfNeeded() {
         if (!launchWanted || launching || !resumed) return;
+        // 权限没下来之前别调 Termux，不然白抛一次 SecurityException。
+        // launchWanted 留着，授权回调里会重新触发。
+        if (checkSelfPermission(PERM_RUN) != PackageManager.PERMISSION_GRANTED) {
+            requestRunPermission();
+            return;
+        }
         launching = true;
         launchWanted = false;
 
@@ -578,6 +591,33 @@ public class MainActivity extends Activity {
                     load(p);
                 }
             });
+        }
+    }
+
+    /** 申请 Termux 运行命令权限。已授权就不打扰，没授权就弹系统框。 */
+    private void requestRunPermission() {
+        if (checkSelfPermission(PERM_RUN) == PackageManager.PERMISSION_GRANTED) return;
+        try {
+            requestPermissions(new String[]{PERM_RUN}, REQ_RUN);
+        } catch (Throwable t) {
+            Log.w(TAG, "申请 RUN_COMMAND 失败: " + t);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
+        super.onRequestPermissionsResult(req, perms, grants);
+        if (req == REQ_RUN) {
+            boolean ok = grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED;
+            Log.i(TAG, "RUN_COMMAND 授权结果: " + ok);
+            if (ok) {
+                // 用户刚才在授权框上花的时间，bootstrap 那次可能已经失败；重来一遍
+                launchWanted = true;
+                launching = false;
+                startTermuxIfNeeded();
+            } else {
+                fail("需要允许「通过 Termux 运行命令」才能拉起服务。");
+            }
         }
     }
 
