@@ -107,6 +107,7 @@ public class PlayerService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        CrashHandler.install(this);
         inst = this;
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         loadCard();
@@ -157,6 +158,7 @@ public class PlayerService extends Service {
 
     /** 网页上报状态后调用：更新卡片 + 元数据 + 前台通知。 */
     void update(String title, String artist, boolean playing, double pos, double dur) {
+        CrashHandler.mark("update:buildNotification");
         curTitle = (title == null || title.isEmpty()) ? "曲库" : title;
         curArtist = (artist == null) ? "" : artist;
         curPlaying = playing;
@@ -195,6 +197,7 @@ public class PlayerService extends Service {
 
     /** 调参改完立刻重画通知：重建 Builder 比 notify 更稳，切模式也要重建。 */
     void redraw() {
+        CrashHandler.mark("redraw:buildNotification");
         saveCard();
         Notification n = buildNotification();
         try {
@@ -447,7 +450,7 @@ public class PlayerService extends Service {
             size(rv, R.id.btn_next, btn, btn);
             size(rv, R.id.btn_fav, btn, btn);
         } catch (Throwable t) {
-            Log.w(TAG, "applyConfig: " + t);
+            CrashHandler.report("applyConfig:套用卡片尺寸", t);
         }
     }
 
