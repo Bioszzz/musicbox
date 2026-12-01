@@ -14,13 +14,18 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Path;
+import android.content.SharedPreferences;
+import android.graphics.drawable.Icon;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.widget.RemoteViews;
+import org.json.JSONObject;
 
 /**
  * 前台服务：持有一个原生 MediaSession + 自己画的媒体通知卡片。
@@ -75,11 +80,36 @@ public class PlayerService extends Service {
     /** 收藏状态由网页那头同步过来，只落静态字段，等下一次 update 一起画，避免重复 notify。 */
     static void putFav(boolean fav) { pFav = fav; }
 
+    /** 调参页写进来的卡片配置：模式 custom(自绘)/media(系统 MediaStyle) + 各尺寸 JSON。 */
+    private static String cardMode = "custom";
+    private static String cardCfg = null;
+
+    static void setCard(String mode, String cfg) {
+        cardMode = ("media".equals(mode)) ? "media" : "custom";
+        cardCfg = (cfg == null || cfg.isEmpty()) ? null : cfg;
+        PlayerService svc = inst;
+        if (svc != null) svc.redraw();   // 立刻重建通知，手机上马上能看到效果
+    }
+
+    /** 持久化到 SharedPreferences，下次冷启动加载。 */
+    private void saveCard() {
+        SharedPreferences sp = getSharedPreferences("musicbox", MODE_PRIVATE);
+        sp.edit().putString("cardMode", cardMode).putString("cardCfg", cardCfg == null ? "" : cardCfg).apply();
+    }
+
+    private void loadCard() {
+        SharedPreferences sp = getSharedPreferences("musicbox", MODE_PRIVATE);
+        cardMode = sp.getString("cardMode", "custom");
+        String c = sp.getString("cardCfg", "");
+        cardCfg = (c == null || c.isEmpty()) ? null : c;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         inst = this;
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        loadCard();
 
         if (Build.VERSION.SDK_INT >= 26) {
             // IMPORTANCE_DEFAULT 才会被归进「服务提醒」，LOW 会被打进「其他(静默)」而锁屏隐藏。
@@ -160,6 +190,20 @@ public class PlayerService extends Service {
             startForeground(NID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         } else {
             startForeground(NID, n);
+        }
+    }
+
+    /** 调参改完立刻重画通知：重建 Builder 比 notify 更稳，切模式也要重建。 */
+    void redraw() {
+        saveCard();
+        Notification n = buildNotification();
+        try {
+            if (Build.VERSION.SDK_INT >= 29)
+                startForeground(NID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            else
+                startForeground(NID, n);
+        } catch (Throwable t) {
+            Log.w(TAG, "redraw failed: " + t);
         }
     }
 
@@ -368,8 +412,66 @@ public class PlayerService extends Service {
         return String.format("%02d:%02d", s / 60, s % 60);
     }
 
+    /** 把调参页的尺寸套到 RemoteViews 上。API 24+ 才支持运行时改布局尺寸。 */
+    private void applyConfig(RemoteViews rv) {
+        if (cardCfg == null || Build.VERSION.SDK_INT < 24) return;
+        try {
+            JSONObject c = new JSONObject(cardCfg);
+            int pad = c.optInt("pad", 14);
+            rv.setViewPadding(R.id.root, dp(pad), dp(pad), dp(pad), dp(pad));
+
+            int art = c.optInt("art", 72);
+            size(rv, R.id.art, art, art);
+
+            int ml = c.optInt("ml", 12), mr = c.optInt("mr", 8);
+            margin(rv, R.id.meta, ml, 0, mr, 0);
+
+            textSize(rv, R.id.title, c.optInt("title", 16));
+            textSize(rv, R.id.artist, c.optInt("artist", 12));
+
+            int cast = c.optInt("cast", 36);
+            size(rv, R.id.btn_cast, cast, cast);
+
+            margin(rv, R.id.row2, 0, c.optInt("mt2", 16), 0, 0);
+            textSize(rv, R.id.pos, c.optInt("t", 11));
+            textSize(rv, R.id.dur, c.optInt("t", 11));
+            int seekH = c.optInt("seekH", 6), seekM = c.optInt("seekM", 0);
+            size(rv, R.id.seek, -1, seekH);
+            margin(rv, R.id.seek, seekM, 0, seekM, 0);
+
+            margin(rv, R.id.row3, 0, c.optInt("mt3", 16), 0, 0);
+            int btn = c.optInt("btnH", 20), play = c.optInt("playH", 26);
+            size(rv, R.id.btn_lyric, btn, btn);
+            size(rv, R.id.btn_prev, btn, btn);
+            size(rv, R.id.btn_play, play, play);
+            size(rv, R.id.btn_next, btn, btn);
+            size(rv, R.id.btn_fav, btn, btn);
+        } catch (Throwable t) {
+            Log.w(TAG, "applyConfig: " + t);
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                getResources().getDisplayMetrics()));
+    }
+    private void size(RemoteViews rv, int id, int w, int h) {
+        if (w >= 0) rv.setViewLayoutWidth(id, dp(w), TypedValue.COMPLEX_UNIT_PX);
+        if (h >= 0) rv.setViewLayoutHeight(id, dp(h), TypedValue.COMPLEX_UNIT_PX);
+    }
+    private void margin(RemoteViews rv, int id, int l, int t, int r, int b) {
+        rv.setViewLayoutMargin(id, Gravity.LEFT,   l, TypedValue.COMPLEX_UNIT_DIP);
+        rv.setViewLayoutMargin(id, Gravity.TOP,    t, TypedValue.COMPLEX_UNIT_DIP);
+        rv.setViewLayoutMargin(id, Gravity.RIGHT,  r, TypedValue.COMPLEX_UNIT_DIP);
+        rv.setViewLayoutMargin(id, Gravity.BOTTOM, b, TypedValue.COMPLEX_UNIT_DIP);
+    }
+    private void textSize(RemoteViews rv, int id, int sp) {
+        rv.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, sp);
+    }
+
     /** 填充一张卡片布局：收起态和展开态共用一套数据绑定。 */
     private RemoteViews fill(RemoteViews rv, boolean big) {
+        applyConfig(rv);
         Bitmap art = currentArt();
         if (art != null) rv.setImageViewBitmap(R.id.art, art);
 
@@ -406,6 +508,10 @@ public class PlayerService extends Service {
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, flags);
 
+        if ("media".equals(cardMode) && Build.VERSION.SDK_INT >= 23) {
+            return buildMediaNotification(pi);
+        }
+
         // 只发一张大卡：收起态也用 big 布局。华为锁屏会拿 customContentView 去画，
         // 之前小卡被画到锁屏上，才出现「QQ 音乐大卡 / 我们小卡」的落差。
         // 两处各建一个实例，不复用同一个 RemoteViews 对象。
@@ -438,6 +544,55 @@ public class PlayerService extends Service {
             b.setStyle(new Notification.MediaStyle()
                     .setMediaSession(session.getSessionToken()));
         }
+        return b.build();
+    }
+
+    /** 系统 MediaStyle 模板：进度由 PlaybackState.setPosition 驱动，按钮用 addAction。
+     *  样式系统说了算，不能自定义尺寸——用来和自绘方案做人工对比。 */
+    private Notification buildMediaNotification(PendingIntent pi) {
+        Notification.Builder b = (Build.VERSION.SDK_INT >= 26)
+                ? new Notification.Builder(this, CH)
+                : new Notification.Builder(this);
+
+        Notification.Action lyric = new Notification.Action.Builder(
+                Icon.createWithBitmap(icon(IC_WORD)), "词", lyricIntent()).build();
+        Notification.Action prev = new Notification.Action.Builder(
+                Icon.createWithBitmap(icon(IC_PREV)), "上一首", act("prev")).build();
+        Notification.Action play = new Notification.Action.Builder(
+                Icon.createWithBitmap(icon(curPlaying ? IC_PAUSE : IC_PLAY)),
+                curPlaying ? "暂停" : "播放",
+                act(curPlaying ? "pause" : "play")).build();
+        Notification.Action next = new Notification.Action.Builder(
+                Icon.createWithBitmap(icon(IC_NEXT)), "下一首", act("next")).build();
+        Notification.Action fav = new Notification.Action.Builder(
+                Icon.createWithBitmap(icon(curFav ? IC_HEART_ON : IC_HEART)), "收藏", act("fav")).build();
+
+        b.setSmallIcon(curPlaying ? android.R.drawable.ic_media_play
+                                  : android.R.drawable.ic_media_pause)
+                .setContentTitle(curTitle)
+                .setContentText(curArtist)
+                .setContentIntent(pi)
+                .setCategory(Notification.CATEGORY_TRANSPORT)
+                .setOnlyAlertOnce(true)
+                .setOngoing(curPlaying)
+                .setShowWhen(false)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .addAction(lyric)
+                .addAction(prev)
+                .addAction(play)
+                .addAction(next)
+                .addAction(fav);
+
+        Bitmap art = currentArt();
+        if (art != null)
+            b.setLargeIcon(Bitmap.createScaledBitmap(art, dp(128), dp(128), true));
+
+        Notification.MediaStyle style = new Notification.MediaStyle()
+                .setMediaSession(session.getSessionToken());
+        // 收起态只留 3 个按钮，避免挤；展开态五个全显示。
+        if (Build.VERSION.SDK_INT >= 24) style.setShowActionsInCompactView(1, 2, 3);
+        else style.setShowActionsInCompactView(1, 2, 3);
+        b.setStyle(style);
         return b.build();
     }
 

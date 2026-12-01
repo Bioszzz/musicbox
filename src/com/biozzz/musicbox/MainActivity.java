@@ -476,6 +476,26 @@ public class MainActivity extends Activity {
             Log.i(TAG, "web: " + msg);
         }
 
+        /** 通知卡调参：web 把模式(custom/media)和尺寸 JSON 传下来，立刻重建通知。 */
+        @JavascriptInterface
+        public void setCard(final String mode, final String cfg) {
+            prefs().edit()
+                    .putString("cardMode", "media".equals(mode) ? "media" : "custom")
+                    .putString("cardCfg", cfg == null ? "" : cfg)
+                    .apply();
+            PlayerService.setCard(mode, cfg);
+        }
+
+        /** 读回当前通知卡配置，调参页打开时回填滑杆。 */
+        @JavascriptInterface
+        public String getCardConfig() {
+            return prefs().getString("cardCfg", "");
+        }
+        @JavascriptInterface
+        public String getCardMode() {
+            return prefs().getString("cardMode", "custom");
+        }
+
         /** 网页里点「检查壳更新」。JavascriptInterface 跑在桥线程，弹框要回主线程。 */
         @JavascriptInterface
         public void checkUpdate() {
