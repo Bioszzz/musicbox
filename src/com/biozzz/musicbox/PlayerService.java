@@ -16,6 +16,9 @@ import android.graphics.Rect;
 import android.graphics.Path;
 import android.content.SharedPreferences;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -52,6 +55,45 @@ public class PlayerService extends Service {
     private String curTitle = "曲库", curArtist = "";
     private boolean curPlaying = false, curFav = false;
     private long curPosMs = 0, curDurMs = 0;
+    /** 音频焦点：声音在 WebView 放，这里持有焦点只是告诉系统「这个 app 正在播媒体」。
+     *  没有焦点，锁屏不会把它当播放器，只画普通通知卡。 */
+    private AudioManager am;
+    private AudioFocusRequest focusReq;
+    private boolean focusHeld = false;
+    private final AudioManager.OnAudioFocusChangeListener focusCb =
+            new AudioManager.OnAudioFocusChangeListener() {
+                @Override public void onAudioFocusChange(int change) {
+                    // 声音不在本进程，焦点丢了也不暂停网页——只记录状态。
+                    Log.i(TAG, "audio focus change: " + change);
+                }
+            };
+
+    private void takeFocus() {
+        if (focusHeld) return;
+        if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build();
+                focusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setOnAudioFocusChangeListener(focusCb)
+                        .build();
+                am.requestAudioFocus(focusReq);
+            } else {
+                am.requestAudioFocus(focusCb, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN);
+            }
+            focusHeld = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "take focus fail: " + t);
+        }
+    }
+
     private String artFor = null;
     private Bitmap artBmp = null;
     /** 真实封面（从 mp3 内嵌封面下载），按 URL 缓存。artBmp 是它的兜底首字图。 */
@@ -133,6 +175,16 @@ public class PlayerService extends Service {
         }
 
         session = new MediaSession(this, "MusicBox");
+        // ★ 让系统认这是「活跃媒体会话」，锁屏才会画媒体大卡（而不是普通通知）。
+        // 官方 now-playing 卡的两个硬条件：FLAG_HANDLES_TRANSPORT_CONTROLS + 持有音频焦点。
+        // 少任何一个，系统都只把它当普通通知，展开才有按钮。
+        session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
+                | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+        // 点媒体卡进哪个界面
+        Intent openApp = new Intent(this, MainActivity.class);
+        int sflags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) sflags |= PendingIntent.FLAG_IMMUTABLE;
+        session.setSessionActivity(PendingIntent.getActivity(this, 81, openApp, sflags));
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay()        { cmd("play"); }
             @Override public void onPause()       { cmd("pause"); }
@@ -177,6 +229,17 @@ public class PlayerService extends Service {
         curFav = pFav;
         curPosMs = (long) (pos * 1000);
         curDurMs = (long) (dur * 1000);
+
+        // 播放中申请音频焦点：系统据此认我们是在播的媒体会话，锁屏才出大卡。
+        // 暂停时释放，别的播放器才能拿到焦点。
+        if (playing) takeFocus();
+        else if (focusHeld) {
+            try {
+                if (Build.VERSION.SDK_INT >= 26 && focusReq != null) am.abandonAudioFocusRequest(focusReq);
+                else if (am != null) am.abandonAudioFocus(focusCb);
+            } catch (Throwable t) { }
+            focusHeld = false;
+        }
 
         // 封面换了就异步拉一次，拉回来再刷一帧卡片
         if (pCover != null && !pCover.equals(realArtUrl)) loadCover(pCover);
@@ -685,6 +748,13 @@ public class PlayerService extends Service {
     @Override
     public void onDestroy() {
         inst = null;
+        if (focusHeld && am != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 26 && focusReq != null) am.abandonAudioFocusRequest(focusReq);
+                else am.abandonAudioFocus(focusCb);
+            } catch (Throwable t) { }
+            focusHeld = false;
+        }
         if (session != null) { session.setActive(false); session.release(); }
         super.onDestroy();
     }
