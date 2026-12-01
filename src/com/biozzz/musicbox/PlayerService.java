@@ -23,7 +23,6 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 import android.util.TypedValue;
-import android.view.Gravity;
 import android.widget.RemoteViews;
 import org.json.JSONObject;
 
@@ -463,10 +462,13 @@ public class PlayerService extends Service {
         if (h >= 0) rv.setViewLayoutHeight(id, dp(h), TypedValue.COMPLEX_UNIT_PX);
     }
     private void margin(RemoteViews rv, int id, int l, int t, int r, int b) {
-        rv.setViewLayoutMargin(id, Gravity.LEFT,   l, TypedValue.COMPLEX_UNIT_DIP);
-        rv.setViewLayoutMargin(id, Gravity.TOP,    t, TypedValue.COMPLEX_UNIT_DIP);
-        rv.setViewLayoutMargin(id, Gravity.RIGHT,  r, TypedValue.COMPLEX_UNIT_DIP);
-        rv.setViewLayoutMargin(id, Gravity.BOTTOM, b, TypedValue.COMPLEX_UNIT_DIP);
+        // 第二个参数必须是 RemoteViews.MARGIN_*（0~5），不是 Gravity.*。
+        // Gravity.TOP=48 被原样塞进 LayoutParamAction.mProperty，系统画通知时
+        // 匹配不到合法值（0~5/8/9），抛 Unknown property 48，整个 App 被带崩。
+        rv.setViewLayoutMargin(id, RemoteViews.MARGIN_LEFT,   l, TypedValue.COMPLEX_UNIT_DIP);
+        rv.setViewLayoutMargin(id, RemoteViews.MARGIN_TOP,    t, TypedValue.COMPLEX_UNIT_DIP);
+        rv.setViewLayoutMargin(id, RemoteViews.MARGIN_RIGHT,  r, TypedValue.COMPLEX_UNIT_DIP);
+        rv.setViewLayoutMargin(id, RemoteViews.MARGIN_BOTTOM, b, TypedValue.COMPLEX_UNIT_DIP);
     }
     private void textSize(RemoteViews rv, int id, int sp) {
         rv.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, sp);
