@@ -20,6 +20,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
@@ -92,6 +93,98 @@ public class PlayerService extends Service {
         } catch (Throwable t) {
             Log.w(TAG, "take focus fail: " + t);
         }
+    }
+
+    /* ===== 原生播放引擎（多态：native / web） =====
+     * native：声音从这里放，音频焦点由本进程持有（不是 WebView），华为才认成播放器。
+     * web：声音仍在 WebView 的 <audio>，PC 浏览器和老行为都走这条。
+     * 网页那份 lrc_ui 是同一个文件，靠 NB.player* 桥切换，不用维护两套前端。 */
+    private MediaPlayer mp = null;
+    private String mpUrl = null;
+    private boolean mpSeeking = false;
+    private final Runnable mpTick = new Runnable() {
+        @Override public void run() {
+            if (mp != null && mp.isPlaying()) {
+                try {
+                    double t = mp.getCurrentPosition() / 1000.0;
+                    double d = mp.getDuration() / 1000.0;
+                    MainActivity.runJs("typeof onNativeProgress==='function' && onNativeProgress("
+                            + t + "," + d + ",true)");
+                } catch (Throwable t) { }
+            }
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    /** 网页切到原生引擎：加载并播放。url 是相对路径，拼服务地址。 */
+    void playerLoad(String url) {
+        String full = (url == null || url.isEmpty()) ? null : url;
+        if (full != null && !full.startsWith("http")) {
+            int port = prefsPort();
+            full = "http://127.0.0.1:" + port + (full.startsWith("/") ? full : "/" + full);
+        }
+        mpUrl = full;
+        try {
+            if (mp != null) { mp.release(); mp = null; }
+            if (full == null) return;
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+            mp.setDataSource(full);
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override public void onPrepared(MediaPlayer m) {
+                    try {
+                        m.start();
+                        takeFocus();
+                        double d = m.getDuration() / 1000.0;
+                        MainActivity.runJs("typeof onNativeProgress==='function' && onNativeProgress("
+                                + "0," + d + ",true,true)");
+                    } catch (Throwable t) { CrashHandler.report("native:onPrepared", t); }
+                }
+            });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override public void onCompletion(MediaPlayer m) {
+                    MainActivity.runJs("typeof onNativeProgress==='function' && onNativeProgress(-1,0,false,false,true)");
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override public boolean onError(MediaPlayer m, int what, int extra) {
+                    CrashHandler.report("native:MediaPlayer error " + what + "/" + extra,
+                            new RuntimeException("MediaPlayer error"));
+                    return true;
+                }
+            });
+            mp.prepareAsync();
+            ui.removeCallbacks(mpTick);
+            ui.post(mpTick);
+        } catch (Throwable t) {
+            CrashHandler.report("native:playerLoad", t);
+        }
+    }
+
+    void playerPlay() {
+        try { if (mp != null && !mp.isPlaying()) { mp.start(); takeFocus(); } } catch (Throwable t) { }
+    }
+    void playerPause() {
+        try { if (mp != null && mp.isPlaying()) mp.pause(); } catch (Throwable t) { }
+    }
+    void playerSeek(double sec) {
+        try {
+            if (mp != null) { mpSeeking = true; mp.seekTo((int) (sec * 1000)); mpSeeking = false; }
+        } catch (Throwable t) { }
+    }
+    private int prefsPort() {
+        return getSharedPreferences("musicbox", MODE_PRIVATE).getInt("port", 8000);
+    }
+
+    /** 原生引擎是否启用：写 SharedPreferences，网页读同一份。 */
+    static String engine(android.content.Context c) {
+        return c.getSharedPreferences("musicbox", MODE_PRIVATE).getString("engine", "native");
+    }
+    static void setEngine(android.content.Context c, String e) {
+        c.getSharedPreferences("musicbox", MODE_PRIVATE).edit()
+                .putString("engine", "native".equals(e) ? "native" : "web").apply();
     }
 
     private String artFor = null;
@@ -756,6 +849,8 @@ public class PlayerService extends Service {
     @Override
     public void onDestroy() {
         inst = null;
+        ui.removeCallbacks(mpTick);
+        if (mp != null) { try { mp.release(); } catch (Throwable t) { } mp = null; }
         if (focusHeld && am != null) {
             try {
                 if (Build.VERSION.SDK_INT >= 26 && focusReq != null) am.abandonAudioFocusRequest(focusReq);

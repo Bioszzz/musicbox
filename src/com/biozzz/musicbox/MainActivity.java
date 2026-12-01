@@ -532,6 +532,49 @@ public class MainActivity extends Activity {
             PlayerService.putFav(fav);
         }
 
+        /* ===== 播放引擎多态：native=声音在壳里放（拿焦点），web=声音在 WebView 放 ===== */
+        @JavascriptInterface
+        public String getEngine() { return PlayerService.engine(MainActivity.this); }
+        @JavascriptInterface
+        public void setEngine(final String e) { PlayerService.setEngine(MainActivity.this, e); }
+        @JavascriptInterface
+        public void playerLoad(final String url) {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    ensureService();
+                    PlayerService svc = PlayerService.get();
+                    if (svc != null) svc.playerLoad(url);
+                }
+            });
+        }
+        @JavascriptInterface
+        public void playerPlay() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    PlayerService svc = PlayerService.get();
+                    if (svc != null) svc.playerPlay();
+                }
+            });
+        }
+        @JavascriptInterface
+        public void playerPause() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    PlayerService svc = PlayerService.get();
+                    if (svc != null) svc.playerPause();
+                }
+            });
+        }
+        @JavascriptInterface
+        public void playerSeek(final double sec) {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    PlayerService svc = PlayerService.get();
+                    if (svc != null) svc.playerSeek(sec);
+                }
+            });
+        }
+
         @JavascriptInterface
         public void log(final String msg) {
             Log.i(TAG, "web: " + msg);
