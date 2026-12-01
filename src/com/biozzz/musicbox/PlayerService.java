@@ -357,22 +357,24 @@ public class PlayerService extends Service {
                 break;
             }
             case IC_CAST: {
+                // 这是「选输出设备」不是投屏：画扬声器（喇叭+声波）。
                 // 圆底画进图标本身：华为通知对 shape 背景支持有问题（会丢整条通知），
-                // 这里用画布画圆，视图背景留 @null，锁屏/通知栏都能显示圆钮。
+                // 视图背景留 @null，锁屏/通知栏都能显示圆钮。
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(0xFF3A3A3D);
                 c.drawCircle(48, 48, 46, p);
                 p.setColor(Color.WHITE);
+                // 喇叭：左边一个方块 + 一个梯形
+                Path sp = new Path();
+                sp.moveTo(24, 39); sp.lineTo(35, 39); sp.lineTo(51, 25);
+                sp.lineTo(51, 71); sp.lineTo(35, 57); sp.lineTo(24, 57);
+                sp.close();
+                c.drawPath(sp, p);
+                // 两道声波
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(6);
-                c.drawCircle(48, 48, 12, p);
                 p.setStrokeWidth(5);
-                android.graphics.RectF a1 = new android.graphics.RectF(24, 24, 72, 72);
-                android.graphics.RectF a2 = new android.graphics.RectF(14, 14, 82, 82);
-                c.drawArc(a1, -55, 110, false, p);
-                c.drawArc(a2, -55, 110, false, p);
-                p.setStyle(Paint.Style.FILL);
-                c.drawCircle(48, 48, 5, p);
+                c.drawArc(new android.graphics.RectF(52, 32, 76, 64), -50, 100, false, p);
+                c.drawArc(new android.graphics.RectF(60, 24, 88, 72), -50, 100, false, p);
                 break;
             }
         }
@@ -391,6 +393,26 @@ public class PlayerService extends Service {
         p.cubicTo(x + w, y - h * 0.05f, x + w / 2f, y + h * 0.10f, x + w / 2f, y + h * 0.28f);
         p.close();
         return p;
+    }
+
+    /** 进度条点击：RemoteViews 拿不到点击坐标，所以拉起主页弹一个原生 seek 对话框。
+     *  时间从当前播放状态带过去，用户拖完确认再桥接网页 seekTo。 */
+    private PendingIntent seekIntent() {
+        Intent i = new Intent(this, MainActivity.class)
+                .putExtra("seek", true)
+                .putExtra("seekPos", curPosMs / 1000.0)
+                .putExtra("seekDur", curDurMs / 1000.0);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getActivity(this, 78, i, flags);
+    }
+
+    /** 右上角按钮：拉系统媒体输出切换器（蓝牙/扬声器）。 */
+    private PendingIntent outputIntent() {
+        Intent i = new Intent(this, MainActivity.class).putExtra("output", true);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getActivity(this, 79, i, flags);
     }
 
     private PendingIntent act(String a) {
@@ -419,30 +441,44 @@ public class PlayerService extends Service {
         if (cardCfg == null || Build.VERSION.SDK_INT < 24) return;
         try {
             JSONObject c = new JSONObject(cardCfg);
-            int pad = c.optInt("pad", 14);
+            // 整体缩放：百分比，100=原尺寸。锁屏把卡片裁了就用它整体缩小。
+            // 用小数再乘回去，所有尺寸一起缩，避免逐项改。
+            float k = c.optInt("scale", 100) / 100f;
+            if (k < 0.3f) k = 0.3f;
+            if (k > 2.0f) k = 2.0f;
+
+            int pad = sc(c.optInt("pad", 14), k);
             rv.setViewPadding(R.id.root, dp(pad), dp(pad), dp(pad), dp(pad));
 
-            int art = c.optInt("art", 72);
+            int art = sc(c.optInt("art", 72), k);
             size(rv, R.id.art, art, art);
 
-            int ml = c.optInt("ml", 12), mr = c.optInt("mr", 8);
+            int ml = sc(c.optInt("ml", 12), k), mr = sc(c.optInt("mr", 8), k);
             margin(rv, R.id.meta, ml, 0, mr, 0);
 
-            textSize(rv, R.id.title, c.optInt("title", 16));
-            textSize(rv, R.id.artist, c.optInt("artist", 12));
+            textSize(rv, R.id.title, sc(c.optInt("title", 16), k));
+            textSize(rv, R.id.artist, sc(c.optInt("artist", 12), k));
 
-            int cast = c.optInt("cast", 36);
+            int cast = sc(c.optInt("cast", 36), k);
             size(rv, R.id.btn_cast, cast, cast);
 
-            margin(rv, R.id.row2, 0, c.optInt("mt2", 16), 0, 0);
-            textSize(rv, R.id.pos, c.optInt("t", 11));
-            textSize(rv, R.id.dur, c.optInt("t", 11));
-            int seekH = c.optInt("seekH", 6), seekM = c.optInt("seekM", 0);
+            margin(rv, R.id.row2, 0, sc(c.optInt("mt2", 16), k), 0, 0);
+            textSize(rv, R.id.pos, sc(c.optInt("t", 11), k));
+            textSize(rv, R.id.dur, sc(c.optInt("t", 11), k));
+            int seekH = sc(c.optInt("seekH", 6), k), seekM = sc(c.optInt("seekM", 0), k);
             size(rv, R.id.seek, -1, seekH);
             margin(rv, R.id.seek, seekM, 0, seekM, 0);
 
-            margin(rv, R.id.row3, 0, c.optInt("mt3", 16), 0, 0);
-            int btn = c.optInt("btnH", 20), play = c.optInt("playH", 26);
+            margin(rv, R.id.row3, 0, sc(c.optInt("mt3", 16), k), 0, 0);
+            int btn = sc(c.optInt("btnH", 20), k), play = sc(c.optInt("playH", 26), k);
+            int gap = sc(c.optInt("btnGap", 8), k);
+            // 左右距：把按钮行从「全部挤在中间」改成可以往两端推。
+            // row3 是 gravity=center，直接给最左/最右按钮加外边距即可撑开整行。
+            margin(rv, R.id.btn_lyric, sc(c.optInt("btnL", 0), k), 0, 0, 0);
+            margin(rv, R.id.btn_prev, 0, 0, gap, 0);
+            margin(rv, R.id.btn_play, 0, 0, gap, 0);
+            margin(rv, R.id.btn_next, 0, 0, gap, 0);
+            margin(rv, R.id.btn_fav, 0, 0, sc(c.optInt("btnR", 0), k), 0);
             size(rv, R.id.btn_lyric, btn, btn);
             size(rv, R.id.btn_prev, btn, btn);
             size(rv, R.id.btn_play, play, play);
@@ -452,6 +488,8 @@ public class PlayerService extends Service {
             CrashHandler.report("applyConfig:套用卡片尺寸", t);
         }
     }
+
+    private static int sc(int v, float k) { return Math.round(v * k); }
 
     private int dp(int v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
@@ -486,6 +524,8 @@ public class PlayerService extends Service {
         int p = 0;
         if (curDurMs > 0) p = (int) (1000L * Math.max(0, Math.min(curPosMs, curDurMs)) / curDurMs);
         rv.setProgressBar(R.id.seek, 1000, p, false);
+        // 进度条点得动：点击拉起主页的 seek 对话框（RemoteViews 本身拿不到点击坐标）。
+        rv.setOnClickPendingIntent(R.id.seek, seekIntent());
 
         if (big) {
             rv.setTextViewText(R.id.pos, mmss(curPosMs));
@@ -495,7 +535,7 @@ public class PlayerService extends Service {
             rv.setImageViewBitmap(R.id.btn_fav, icon(curFav ? IC_HEART_ON : IC_HEART));
             rv.setOnClickPendingIntent(R.id.btn_fav, act("fav"));
             rv.setImageViewBitmap(R.id.btn_cast, icon(IC_CAST));
-            rv.setOnClickPendingIntent(R.id.btn_cast, lyricIntent());
+            rv.setOnClickPendingIntent(R.id.btn_cast, outputIntent());
         }
 
         rv.setImageViewBitmap(R.id.btn_play, icon(curPlaying ? IC_PAUSE : IC_PLAY));

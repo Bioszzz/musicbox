@@ -15,6 +15,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.widget.SeekBar;
+import android.widget.TextView;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -75,6 +77,11 @@ public class MainActivity extends Activity {
     static MainActivity inst;
     final Handler ui = new Handler(Looper.getMainLooper());
 
+    /** 通知卡进度条点进来时带的位置/总时长；等页面加载完弹原生 seek 对话框。 */
+    private double seekPos = -1, seekDur = 0;
+    /** 通知卡右上角「选输出设备」点进来时置位。 */
+    private volatile boolean wantOutput = false;
+
     /** bootstrap 扫到没服务时置位，等界面真正到前台再去拉 Termux。 */
     private volatile boolean launchWanted = false;
     /** 防止 onResume 和 bootstrap 同时触发两次拉起。 */
@@ -92,7 +99,15 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         CrashHandler.install(this);
         inst = this;
-        if (getIntent() != null) wantLyric = getIntent().getBooleanExtra("lyric", false);
+        Intent boot = getIntent();
+        if (boot != null) {
+            wantLyric = boot.getBooleanExtra("lyric", false);
+            wantOutput = boot.getBooleanExtra("output", false);
+            if (boot.getBooleanExtra("seek", false)) {
+                seekPos = boot.getDoubleExtra("seekPos", -1);
+                seekDur = boot.getDoubleExtra("seekDur", 0);
+            }
+        }
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -110,6 +125,13 @@ public class MainActivity extends Activity {
                     wantLyric = false;
                     v.evaluateJavascript(
                             "typeof centerCur==='function' && centerCur()", null);
+                }
+                // 进度条点进来：弹原生 seek 对话框
+                if (seekPos >= 0) showSeekDialog();
+                // 右上角「选输出设备」：拉系统媒体输出切换器
+                if (wantOutput) {
+                    wantOutput = false;
+                    openOutputSwitcher();
                 }
             }
         });
@@ -535,6 +557,15 @@ public class MainActivity extends Activity {
             return prefs().getString("cardMode", "custom");
         }
 
+        /** 保存卡片配置：写用户数据（SharedPreferences），撤回不会动它。 */
+        @JavascriptInterface
+        public void saveCardConfig(final String mode, final String cfg) {
+            prefs().edit()
+                    .putString("cardMode", "media".equals(mode) ? "media" : "custom")
+                    .putString("cardCfg", cfg == null ? "" : cfg)
+                    .apply();
+        }
+
         /** 最近一次崩溃的原文（规范一行）。网页启动时取走，交给服务端写进 .cache。 */
         @JavascriptInterface
         public String getCrashLog() {
@@ -657,9 +688,88 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.getBooleanExtra("lyric", false)) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra("lyric", false)) {
             wantLyric = true;
             web.evaluateJavascript("typeof centerCur==='function' && centerCur()", null);
+        }
+        if (intent.getBooleanExtra("seek", false)) {
+            seekPos = intent.getDoubleExtra("seekPos", -1);
+            seekDur = intent.getDoubleExtra("seekDur", 0);
+            showSeekDialog();
+        }
+        if (intent.getBooleanExtra("output", false)) openOutputSwitcher();
+    }
+
+    /** 通知卡进度条点进来：原生对话框拖到第几秒，确认后桥接网页 seekTo。
+     *  RemoteViews 点击不回传坐标，只能这样绕，没法做成直接点哪跳哪。 */
+    private void showSeekDialog() {
+        final double pos = seekPos, dur = seekDur;
+        seekPos = -1;   // 只弹一次
+        if (pos < 0 || dur <= 0) return;
+        final SeekBar bar = new SeekBar(this);
+        bar.setMax(1000);
+        bar.setProgress((int) (1000L * Math.max(0, Math.min(pos, dur)) / dur));
+        final TextView label = new TextView(this);
+        label.setTextSize(15);
+        label.setPadding(24, 18, 24, 0);
+        final Runnable upd = new Runnable() {
+            @Override public void run() {
+                int sec = (int) (dur * bar.getProgress() / 1000.0);
+                label.setText("跳到 " + mmss(sec) + " / " + mmss((int) dur));
+            }
+        };
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) { upd.run(); }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        upd.run();
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.addView(label);
+        box.addView(bar);
+        new AlertDialog.Builder(this)
+                .setTitle("跳转播放位置")
+                .setView(box)
+                .setPositiveButton("跳转", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        double sec = dur * bar.getProgress() / 1000.0;
+                        runJs("window.__nativeCmd && window.__nativeCmd('seek'," + sec + ")");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static String mmss(int sec) {
+        return String.format("%02d:%02d", sec / 60, sec % 60);
+    }
+
+    /** 系统媒体输出切换器（蓝牙耳机/扬声器）。找不到系统组件就退回蓝牙设置。 */
+    private void openOutputSwitcher() {
+        Intent i = new Intent("com.android.settings.panel.action.MEDIA_OUTPUT")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("com.android.settings.panel.extra.PACKAGE_NAME", getPackageName());
+        try {
+            for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentActivities(i, 0)) {
+                android.content.pm.ApplicationInfo ai =
+                        (r.activityInfo == null) ? null : r.activityInfo.applicationInfo;
+                if (ai == null) continue;
+                int sys = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                        | android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+                if ((ai.flags & sys) != 0) {
+                    i.setComponent(new ComponentName(r.activityInfo.packageName, r.activityInfo.name));
+                    startActivity(i);
+                    return;
+                }
+            }
+        } catch (Throwable ignore) { }
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable t) {
+            Log.w(TAG, "输出设置打不开: " + t);
         }
     }
 
