@@ -554,7 +554,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public String getCardMode() {
-            return prefs().getString("cardMode", "custom");
+            return prefs().getString("cardMode", "media");
         }
 
         /** 保存卡片配置：写用户数据（SharedPreferences），撤回不会动它。 */

@@ -79,8 +79,9 @@ public class PlayerService extends Service {
     /** 收藏状态由网页那头同步过来，只落静态字段，等下一次 update 一起画，避免重复 notify。 */
     static void putFav(boolean fav) { pFav = fav; }
 
-    /** 调参页写进来的卡片配置：模式 custom(自绘)/media(系统 MediaStyle) + 各尺寸 JSON。 */
-    private static String cardMode = "custom";
+    /** 调参页写进来的卡片配置：模式 media(系统 MediaStyle，默认)/custom(自绘小卡) + 各尺寸 JSON。
+     *  系统卡的进度条由 SystemUI 画、可拖动；自绘卡只是备选，进度条点不动是 RemoteViews 的固有限制。 */
+    private static String cardMode = "media";
     private static String cardCfg = null;
 
     static void setCard(String mode, String cfg) {
@@ -98,7 +99,13 @@ public class PlayerService extends Service {
 
     private void loadCard() {
         SharedPreferences sp = getSharedPreferences("musicbox", MODE_PRIVATE);
-        cardMode = sp.getString("cardMode", "custom");
+        // 一次性迁移：老版本默认自绘卡，0.0.22 起默认系统卡。
+        // 只在没迁过的时候写一次，用户之后手动切到哪版就记住哪版。
+        if (!sp.getBoolean("cardModeMigrated", false)) {
+            sp.edit().putBoolean("cardModeMigrated", true)
+                    .putString("cardMode", "media").apply();
+        }
+        cardMode = sp.getString("cardMode", "media");
         String c = sp.getString("cardCfg", "");
         cardCfg = (c == null || c.isEmpty()) ? null : c;
     }
@@ -133,6 +140,12 @@ public class PlayerService extends Service {
             @Override public void onSkipToPrevious(){ cmd("prev"); }
             @Override public void onSeekTo(long pos) { cmd("seek:" + (pos / 1000.0)); }
             @Override public void onStop()        { cmd("pause"); }
+            // Android 13+ 系统媒体卡忽略通知的 addAction，按钮从 PlaybackState 生成。
+            // 「词」「收藏」是自定义槽位，必须走 CustomAction 回调。
+            @Override public void onCustomAction(String action, android.os.Bundle extras) {
+                if ("word".equals(action)) cmd("lyric");
+                else cmd(action);
+            }
         });
         session.setActive(true);
         Log.i(TAG, "service created, session active");
@@ -177,14 +190,21 @@ public class PlayerService extends Service {
         if (art != null) m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
 
         session.setMetadata(m.build());
-        session.setPlaybackState(new PlaybackState.Builder()
+        PlaybackState.Builder ps = new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
                         | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
                         | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
                         | PlaybackState.ACTION_STOP)
                 .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        curPosMs, 1f)
-                .build());
+                        curPosMs, 1f);
+        // 自定义槽位 4/5：Android 13+ 系统卡只读这里的 CustomAction，不读通知 addAction。
+        // Builder 第三参是 drawable 资源 id（API 21+），不是 Icon 也不是 Bitmap。
+        ps.addCustomAction(new PlaybackState.CustomAction.Builder(
+                "word", "词", R.drawable.ic_word).build());
+        ps.addCustomAction(new PlaybackState.CustomAction.Builder(
+                "fav", curFav ? "取消收藏" : "收藏",
+                curFav ? R.drawable.ic_heart_on : R.drawable.ic_heart).build());
+        session.setPlaybackState(ps.build());
 
         Notification n = buildNotification();
         if (Build.VERSION.SDK_INT >= 29) {
