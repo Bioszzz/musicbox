@@ -54,13 +54,6 @@
                 android:text="" />
         </LinearLayout>
 
-        <ImageButton
-            android:id="@+id/btn_cast"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="@null"
-            android:scaleType="fitCenter"
-            android:contentDescription="投屏" />
     </LinearLayout>
 
     <LinearLayout
@@ -107,7 +100,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:gravity="center">
+        android:gravity="left|center_vertical">
 
         <ImageButton
             android:id="@+id/btn_lyric"

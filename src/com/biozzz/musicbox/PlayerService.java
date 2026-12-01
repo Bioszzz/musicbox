@@ -69,6 +69,9 @@ public class PlayerService extends Service {
                 }
             };
 
+    /* 0.0.30：音频焦点伪装停用——骗华为大卡没成功，还会抢走别的播放器的焦点。
+       声音在 WebView 里放，焦点本来就该归网页，这里不再插手。
+       原实现（备查）：
     private void takeFocus() {
         if (focusHeld) return;
         if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -94,6 +97,7 @@ public class PlayerService extends Service {
             Log.w(TAG, "take focus fail: " + t);
         }
     }
+    */
 
     /* ===== 原生播放引擎（多态：native / web） =====
      * native：声音从这里放，音频焦点由本进程持有（不是 WebView），华为才认成播放器。
@@ -136,7 +140,6 @@ public class PlayerService extends Service {
                 @Override public void onPrepared(MediaPlayer m) {
                     try {
                         m.start();
-                        takeFocus();
                         double d = m.getDuration() / 1000.0;
                         MainActivity.runJs("typeof onNativeProgress==='function' && onNativeProgress("
                                 + "0," + d + ",true,true)");
@@ -164,7 +167,7 @@ public class PlayerService extends Service {
     }
 
     void playerPlay() {
-        try { if (mp != null && !mp.isPlaying()) { mp.start(); takeFocus(); } } catch (Throwable t) { }
+        try { if (mp != null && !mp.isPlaying()) { mp.start(); } } catch (Throwable t) { }
     }
     void playerPause() {
         try { if (mp != null && mp.isPlaying()) mp.pause(); } catch (Throwable t) { }
@@ -180,7 +183,10 @@ public class PlayerService extends Service {
 
     /** 原生引擎是否启用：写 SharedPreferences，网页读同一份。 */
     static String engine(android.content.Context c) {
-        return c.getSharedPreferences("musicbox", MODE_PRIVATE).getString("engine", "native");
+        // 0.0.30：放弃原生引擎。它的 mpTick 每 250ms 把 playing 硬编码回传 true，
+        // 和网页的 pause 状态打架——表现就是「暂停后再点播放会自动暂停」。
+        // 声音回到 WebView 的 <audio>，这套状态机彻底不参与。
+        return "web";
     }
     static void setEngine(android.content.Context c, String e) {
         c.getSharedPreferences("musicbox", MODE_PRIVATE).edit()
@@ -331,16 +337,7 @@ public class PlayerService extends Service {
         curPosMs = (long) (pos * 1000);
         curDurMs = (long) (dur * 1000);
 
-        // 播放中申请音频焦点：系统据此认我们是在播的媒体会话，锁屏才出大卡。
-        // 暂停时释放，别的播放器才能拿到焦点。
-        if (playing) takeFocus();
-        else if (focusHeld) {
-            try {
-                if (Build.VERSION.SDK_INT >= 26 && focusReq != null) am.abandonAudioFocusRequest(focusReq);
-                else if (am != null) am.abandonAudioFocus(focusCb);
-            } catch (Throwable t) { }
-            focusHeld = false;
-        }
+        // 0.0.30：音频焦点申请/释放已停用（见 takeFocus 注释）。
 
         // 封面换了就异步拉一次，拉回来再刷一帧卡片
         if (pCover != null && !pCover.equals(realArtUrl)) loadCover(pCover);
@@ -643,9 +640,6 @@ public class PlayerService extends Service {
             textSize(rv, R.id.title, sc(c.optInt("title", 16), k));
             textSize(rv, R.id.artist, sc(c.optInt("artist", 12), k));
 
-            int cast = sc(c.optInt("cast", 36), k);
-            size(rv, R.id.btn_cast, cast, cast);
-
             margin(rv, R.id.row2, 0, sc(c.optInt("mt2", 16), k), 0, 0);
             textSize(rv, R.id.pos, sc(c.optInt("t", 11), k));
             textSize(rv, R.id.dur, sc(c.optInt("t", 11), k));
@@ -656,9 +650,10 @@ public class PlayerService extends Service {
             margin(rv, R.id.row3, 0, sc(c.optInt("mt3", 16), k), 0, 0);
             int btn = sc(c.optInt("btnH", 20), k), play = sc(c.optInt("playH", 26), k);
             int gap = sc(c.optInt("btnGap", 8), k);
-            // 左右距：把按钮行从「全部挤在中间」改成可以往两端推。
-            // row3 是 gravity=center，直接给最左/最右按钮加外边距即可撑开整行。
-            margin(rv, R.id.btn_lyric, sc(c.optInt("btnL", 0), k), 0, 0, 0);
+            // 0.0.30：词也算按钮，词到上一首单独一个间距 wordGap；
+            // btnL 是整行左距，btnR 是整行右距，不再默认居中。
+            int wordGap = sc(c.optInt("wordGap", 8), k);
+            margin(rv, R.id.btn_lyric, sc(c.optInt("btnL", 0), k), 0, wordGap, 0);
             margin(rv, R.id.btn_prev, 0, 0, gap, 0);
             margin(rv, R.id.btn_play, 0, 0, gap, 0);
             margin(rv, R.id.btn_next, 0, 0, gap, 0);
@@ -718,8 +713,6 @@ public class PlayerService extends Service {
             rv.setImageViewBitmap(R.id.btn_lyric, icon(IC_WORD));
             rv.setImageViewBitmap(R.id.btn_fav, icon(curFav ? IC_HEART_ON : IC_HEART));
             rv.setOnClickPendingIntent(R.id.btn_fav, act("fav"));
-            rv.setImageViewBitmap(R.id.btn_cast, icon(IC_CAST));
-            rv.setOnClickPendingIntent(R.id.btn_cast, outputIntent());
         }
 
         rv.setImageViewBitmap(R.id.btn_play, icon(curPlaying ? IC_PAUSE : IC_PLAY));
