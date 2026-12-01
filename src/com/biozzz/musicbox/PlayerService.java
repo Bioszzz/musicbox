@@ -311,12 +311,18 @@ public class PlayerService extends Service {
                 break;
             }
             case IC_CAST: {
+                // 圆底画进图标本身：华为通知对 shape 背景支持有问题（会丢整条通知），
+                // 这里用画布画圆，视图背景留 @null，锁屏/通知栏都能显示圆钮。
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFF3A3A3D);
+                c.drawCircle(48, 48, 46, p);
+                p.setColor(Color.WHITE);
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(6);
                 c.drawCircle(48, 48, 12, p);
                 p.setStrokeWidth(5);
-                android.graphics.RectF a1 = new android.graphics.RectF(22, 22, 74, 74);
-                android.graphics.RectF a2 = new android.graphics.RectF(10, 10, 86, 86);
+                android.graphics.RectF a1 = new android.graphics.RectF(24, 24, 72, 72);
+                android.graphics.RectF a2 = new android.graphics.RectF(14, 14, 82, 82);
                 c.drawArc(a1, -55, 110, false, p);
                 c.drawArc(a2, -55, 110, false, p);
                 p.setStyle(Paint.Style.FILL);

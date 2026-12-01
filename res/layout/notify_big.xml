@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 展开态播放卡片，仿 QQ 音乐：封面 + 歌名歌手 + 投屏 + 时间轴 + 五个按钮 -->
+<!-- 播放卡片，照 QQ 音乐大卡：64dp 封面 + 22sp 歌名 + 投屏 + 时间轴 + 五个按钮。
+     背景用纯色不用 shape drawable：华为通知遇到 shape 背景会整条消失。
+     收起态/展开态/锁屏共用这一张，保证长得一样。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:orientation="vertical"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/card_bg"
+    android:background="#2B2B2D"
     android:padding="12dp">
 
     <!-- 第一行：封面 + 歌名歌手 + 右上角投屏 -->
@@ -57,7 +59,7 @@
             android:id="@+id/btn_cast"
             android:layout_width="40dp"
             android:layout_height="40dp"
-            android:background="@drawable/cast_bg"
+            android:background="@null"
             android:scaleType="fitCenter"
             android:contentDescription="投屏" />
     </LinearLayout>
