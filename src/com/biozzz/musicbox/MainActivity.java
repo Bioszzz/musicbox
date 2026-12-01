@@ -580,33 +580,11 @@ public class MainActivity extends Activity {
             Log.i(TAG, "web: " + msg);
         }
 
-        /** 通知卡调参：web 把模式(custom/media)和尺寸 JSON 传下来，立刻重建通知。 */
+        /** 通知卡调参：web 把模式和尺寸传下来，只更新内存里的通知，不落盘。
+         *  正式配置只存 曲库/.userdata/cardcfg.json，壳里不留副本。 */
         @JavascriptInterface
         public void setCard(final String mode, final String cfg) {
-            prefs().edit()
-                    .putString("cardMode", "media".equals(mode) ? "media" : "custom")
-                    .putString("cardCfg", cfg == null ? "" : cfg)
-                    .apply();
             PlayerService.setCard(mode, cfg);
-        }
-
-        /** 读回当前通知卡配置，调参页打开时回填滑杆。 */
-        @JavascriptInterface
-        public String getCardConfig() {
-            return prefs().getString("cardCfg", "");
-        }
-        @JavascriptInterface
-        public String getCardMode() {
-            return prefs().getString("cardMode", "media");
-        }
-
-        /** 保存卡片配置：写用户数据（SharedPreferences），撤回不会动它。 */
-        @JavascriptInterface
-        public void saveCardConfig(final String mode, final String cfg) {
-            prefs().edit()
-                    .putString("cardMode", "media".equals(mode) ? "media" : "custom")
-                    .putString("cardCfg", cfg == null ? "" : cfg)
-                    .apply();
         }
 
         /** 最近一次崩溃的原文（规范一行）。网页启动时取走，交给服务端写进 .cache。 */

@@ -240,24 +240,9 @@ public class PlayerService extends Service {
         if (svc != null) svc.redraw();   // 立刻重建通知，手机上马上能看到效果
     }
 
-    /** 持久化到 SharedPreferences，下次冷启动加载。 */
-    private void saveCard() {
-        SharedPreferences sp = getSharedPreferences("musicbox", MODE_PRIVATE);
-        sp.edit().putString("cardMode", cardMode).putString("cardCfg", cardCfg == null ? "" : cardCfg).apply();
-    }
-
-    private void loadCard() {
-        SharedPreferences sp = getSharedPreferences("musicbox", MODE_PRIVATE);
-        // 一次性迁移：老版本默认自绘卡，0.0.22 起默认系统卡。
-        // 只在没迁过的时候写一次，用户之后手动切到哪版就记住哪版。
-        if (!sp.getBoolean("cardModeMigrated", false)) {
-            sp.edit().putBoolean("cardModeMigrated", true)
-                    .putString("cardMode", "media").apply();
-        }
-        cardMode = sp.getString("cardMode", "media");
-        String c = sp.getString("cardCfg", "");
-        cardCfg = (c == null || c.isEmpty()) ? null : c;
-    }
+    /** 卡片配置只存 曲库/.userdata，壳不保留副本。
+     *  冷启动时用默认 media 卡；网页加载后从 .userdata 读回来 setCard 推过来。
+     *  saveCard/loadCard 不再碰 SharedPreferences，避免两处状态打架。 */
 
     @Override
     public void onCreate() {
@@ -265,7 +250,6 @@ public class PlayerService extends Service {
         CrashHandler.install(this);
         inst = this;
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        loadCard();
 
         if (Build.VERSION.SDK_INT >= 26) {
             // IMPORTANCE_DEFAULT 才会被归进「服务提醒」，LOW 会被打进「其他(静默)」而锁屏隐藏。
@@ -384,7 +368,6 @@ public class PlayerService extends Service {
     /** 调参改完立刻重画通知：重建 Builder 比 notify 更稳，切模式也要重建。 */
     void redraw() {
         CrashHandler.mark("redraw:buildNotification");
-        saveCard();
         Notification n = buildNotification();
         try {
             if (Build.VERSION.SDK_INT >= 29)
@@ -644,9 +627,19 @@ public class PlayerService extends Service {
 
             int ml = sc(c.optInt("ml", 12), k), mr = sc(c.optInt("mr", 8), k);
             margin(rv, R.id.meta, ml, 0, mr, 0);
+            margin(rv, R.id.meta_side, ml, 0, mr, 0);
 
-            textSize(rv, R.id.title, sc(c.optInt("title", 16), k));
-            textSize(rv, R.id.artist, sc(c.optInt("artist", 12), k));
+            // 歌手位置：0=下面（竖排两行），1=左边（同一行，省一行高度）
+            boolean side = c.optInt("artistPos", 0) == 1;
+            rv.setViewVisibility(R.id.meta, side ? android.view.View.GONE : android.view.View.VISIBLE);
+            rv.setViewVisibility(R.id.meta_side, side ? android.view.View.VISIBLE : android.view.View.GONE);
+
+            int titleSp = sc(c.optInt("title", 16), k), artistSp = sc(c.optInt("artist", 12), k);
+            textSize(rv, R.id.title, titleSp);
+            textSize(rv, R.id.artist, artistSp);
+            textSize(rv, R.id.title_side, titleSp);
+            textSize(rv, R.id.artist_side, artistSp);
+            margin(rv, R.id.artist_side, sc(c.optInt("artistGap", 6), k), 0, 0, 0);
 
             margin(rv, R.id.row2, 0, sc(c.optInt("mt2", 16), k), 0, 0);
             textSize(rv, R.id.pos, sc(c.optInt("t", 11), k));
@@ -709,6 +702,8 @@ public class PlayerService extends Service {
 
         rv.setTextViewText(R.id.title, curTitle);
         rv.setTextViewText(R.id.artist, curArtist);
+        rv.setTextViewText(R.id.title_side, curTitle);
+        rv.setTextViewText(R.id.artist_side, curArtist);
 
         int p = 0;
         if (curDurMs > 0) p = (int) (1000L * Math.max(0, Math.min(curPosMs, curDurMs)) / curDurMs);

@@ -23,6 +23,7 @@
             android:scaleType="fitCenter"
             android:contentDescription="封面" />
 
+        <!-- 下面模式：歌名一行、歌手一行 -->
         <LinearLayout
             android:id="@+id/meta"
             android:orientation="vertical"
@@ -47,6 +48,41 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
+                android:textColor="#9A9AA0"
+                android:textSize="12sp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+        </LinearLayout>
+
+        <!-- 左边模式：歌名和歌手同一行，省一行高度。默认隐藏，applyConfig 切换。 -->
+        <LinearLayout
+            android:id="@+id/meta_side"
+            android:orientation="horizontal"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginLeft="12dp"
+            android:layout_marginRight="8dp"
+            android:gravity="center_vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/title_side"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="曲库" />
+
+            <TextView
+                android:id="@+id/artist_side"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginLeft="6dp"
                 android:textColor="#9A9AA0"
                 android:textSize="12sp"
                 android:maxLines="1"
