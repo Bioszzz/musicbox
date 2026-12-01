@@ -5,8 +5,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.biozzz.musicbox"
-    android:versionCode="18"
-    android:versionName="0.0.18">
+    android:versionCode="19"
+    android:versionName="0.0.19">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -38,6 +38,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 崩溃错误页：不能是 singleTask，否则会和 MainActivity 抢栈 -->
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.NoTitleBar" />
 
         <service
             android:name=".PlayerService"

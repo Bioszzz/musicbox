@@ -535,6 +535,16 @@ public class MainActivity extends Activity {
             return prefs().getString("cardMode", "custom");
         }
 
+        /** 最近一次崩溃的原文（规范一行）。网页启动时取走，交给服务端写进 .cache。 */
+        @JavascriptInterface
+        public String getCrashLog() {
+            return prefs().getString("crashLog", "");
+        }
+        @JavascriptInterface
+        public void clearCrashLog() {
+            prefs().edit().remove("crashLog").apply();
+        }
+
         /** 网页里点「检查壳更新」。JavascriptInterface 跑在桥线程，弹框要回主线程。 */
         @JavascriptInterface
         public void checkUpdate() {
