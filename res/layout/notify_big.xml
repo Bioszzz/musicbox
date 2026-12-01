@@ -72,18 +72,54 @@
             android:textSize="11sp"
             android:text="00:00" />
 
-        <ProgressBar
-            android:id="@+id/seek"
-            style="?android:attr/progressBarStyleHorizontal"
+        <!-- 进度条：ProgressBar 自己收不到点击（RemoteViews 没有 seek 回调桥），
+             上面叠 20 个透明按钮分段承接点击，点第 i 段就跳到 i/20 的位置。 -->
+        <FrameLayout
+            android:id="@+id/seekwrap"
             android:layout_width="0dp"
-            android:layout_height="6dp"
+            android:layout_height="16dp"
             android:layout_weight="1"
             android:layout_marginLeft="0dp"
-            android:layout_marginRight="0dp"
-            android:max="1000"
-            android:progress="0"
-            android:indeterminate="false"
-            android:progressDrawable="@drawable/seek" />
+            android:layout_marginRight="0dp">
+
+            <ProgressBar
+                android:id="@+id/seek"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:layout_gravity="center_vertical"
+                android:max="1000"
+                android:progress="0"
+                android:indeterminate="false"
+                android:progressDrawable="@drawable/seek" />
+
+            <LinearLayout
+                android:id="@+id/seekhits"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="horizontal">
+                <ImageButton android:id="@+id/sh0"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转0" />
+                <ImageButton android:id="@+id/sh1"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转1" />
+                <ImageButton android:id="@+id/sh2"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转2" />
+                <ImageButton android:id="@+id/sh3"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转3" />
+                <ImageButton android:id="@+id/sh4"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转4" />
+                <ImageButton android:id="@+id/sh5"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转5" />
+                <ImageButton android:id="@+id/sh6"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转6" />
+                <ImageButton android:id="@+id/sh7"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转7" />
+                <ImageButton android:id="@+id/sh8"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转8" />
+                <ImageButton android:id="@+id/sh9"  android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转9" />
+                <ImageButton android:id="@+id/sh10" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转10" />
+                <ImageButton android:id="@+id/sh11" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转11" />
+                <ImageButton android:id="@+id/sh12" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转12" />
+                <ImageButton android:id="@+id/sh13" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转13" />
+                <ImageButton android:id="@+id/sh14" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转14" />
+                <ImageButton android:id="@+id/sh15" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转15" />
+                <ImageButton android:id="@+id/sh16" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转16" />
+                <ImageButton android:id="@+id/sh17" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转17" />
+                <ImageButton android:id="@+id/sh18" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转18" />
+                <ImageButton android:id="@+id/sh19" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@null" android:contentDescription="跳转19" />
+            </LinearLayout>
+        </FrameLayout>
 
         <TextView
             android:id="@+id/dur"

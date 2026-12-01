@@ -219,8 +219,14 @@ public class PlayerService extends Service {
         pHasPending = true;
     }
 
-    /** 收藏状态由网页那头同步过来，只落静态字段，等下一次 update 一起画，避免重复 notify。 */
-    static void putFav(boolean fav) { pFav = fav; }
+    /** 收藏状态由网页那头同步过来。状态变了立刻重画通知，红心马上反馈；
+     *  没变就不动（网页每秒都报一次，别重复 startForeground）。 */
+    static void putFav(boolean fav) {
+        if (pFav == fav) return;
+        pFav = fav;
+        PlayerService s = inst;
+        if (s != null) s.update(pTitle, pArtist, pPlaying, pPos, pDur);
+    }
 
     /** 调参页写进来的卡片配置：模式 media(系统 MediaStyle，默认)/custom(自绘小卡) + 各尺寸 JSON。
      *  系统卡的进度条由 SystemUI 画、可拖动；自绘卡只是备选，进度条点不动是 RemoteViews 的固有限制。 */
@@ -529,6 +535,8 @@ public class PlayerService extends Service {
             case IC_HEART_ON: {
                 Path pa = heartPath(S);
                 if (kind == IC_HEART_ON) {
+                    // 已收藏：实心红心。未收藏：白色空心描边。
+                    p.setColor(Color.parseColor("#FF4D6A"));
                     c.drawPath(pa, p);
                 } else {
                     p.setStyle(Paint.Style.STROKE);
@@ -644,8 +652,10 @@ public class PlayerService extends Service {
             textSize(rv, R.id.pos, sc(c.optInt("t", 11), k));
             textSize(rv, R.id.dur, sc(c.optInt("t", 11), k));
             int seekH = sc(c.optInt("seekH", 6), k), seekM = sc(c.optInt("seekM", 0), k);
+            // 容器比进度条高一点，留出点击热区；左右距套在容器上，进度条和按钮一起移动。
             size(rv, R.id.seek, -1, seekH);
-            margin(rv, R.id.seek, seekM, 0, seekM, 0);
+            size(rv, R.id.seekwrap, -1, seekH + 10);
+            margin(rv, R.id.seekwrap, seekM, 0, seekM, 0);
 
             margin(rv, R.id.row3, 0, sc(c.optInt("mt3", 16), k), 0, 0);
             int btn = sc(c.optInt("btnH", 20), k), play = sc(c.optInt("playH", 26), k);
@@ -703,8 +713,14 @@ public class PlayerService extends Service {
         int p = 0;
         if (curDurMs > 0) p = (int) (1000L * Math.max(0, Math.min(curPosMs, curDurMs)) / curDurMs);
         rv.setProgressBar(R.id.seek, 1000, p, false);
-        // 进度条点得动：点击拉起主页的 seek 对话框（RemoteViews 本身拿不到点击坐标）。
-        rv.setOnClickPendingIntent(R.id.seek, seekIntent());
+        // 自绘进度条「点哪跳哪」：RemoteViews 没有 seek 回调桥，真正拖动做不到；
+        // 改用叠在进度条上的 20 个透明按钮，每段跳到对应百分比。
+        for (int i = 0; i < 20; i++) {
+            int id = getResources().getIdentifier("sh" + i, "id", getPackageName());
+            if (id == 0) continue;
+            double target = curDurMs / 1000.0 * (i + 0.5) / 20.0;
+            rv.setOnClickPendingIntent(id, act("seek:" + target));
+        }
 
         if (big) {
             rv.setTextViewText(R.id.pos, mmss(curPosMs));
