@@ -5,8 +5,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.biozzz.musicbox"
-    android:versionCode="23"
-    android:versionName="0.0.23">
+    android:versionCode="24"
+    android:versionName="0.0.24">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -49,6 +49,16 @@
             android:name=".PlayerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- 媒体按钮接收器：让 MediaSession 带上 mediaButtonReceiver，
+             与 QQ音乐/网易云/喜马拉雅的会话结构一致。 -->
+        <receiver
+            android:name=".MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <!-- 系统安装器的结果回执。必须静态注册：commit 之后进程可能已经被回收。 -->
         <receiver

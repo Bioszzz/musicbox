@@ -106,6 +106,8 @@ public class PlayerService extends Service {
     private static double pPos = 0, pDur = 0;
 
     static PlayerService get() { return inst; }
+    /** 媒体按钮接收器转发耳机/系统按键时用 */
+    static MediaSession getSession() { return inst == null ? null : inst.session; }
 
     static void put(String title, String artist, boolean playing, double pos, double dur,
                     String cover) {
@@ -185,6 +187,12 @@ public class PlayerService extends Service {
         int sflags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) sflags |= PendingIntent.FLAG_IMMUTABLE;
         session.setSessionActivity(PendingIntent.getActivity(this, 81, openApp, sflags));
+        // 媒体按钮接收器：三家播放器都有，我们没有。系统据此认定是「正经播放器」。
+        Intent mb = new Intent(Intent.ACTION_MEDIA_BUTTON, null, this, MediaButtonReceiver.class);
+        int mbflags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 31) mbflags |= PendingIntent.FLAG_MUTABLE;
+        else if (Build.VERSION.SDK_INT >= 23) mbflags |= PendingIntent.FLAG_IMMUTABLE;
+        session.setMediaButtonReceiver(PendingIntent.getBroadcast(this, 82, mb, mbflags));
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay()        { cmd("play"); }
             @Override public void onPause()       { cmd("pause"); }
