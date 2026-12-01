@@ -29,6 +29,8 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 全屏 WebView 加载本地曲库页面。
@@ -73,6 +75,8 @@ public class MainActivity extends Activity {
     private volatile boolean launchWanted = false;
     /** 防止 onResume 和 bootstrap 同时触发两次拉起。 */
     private volatile boolean launching = false;
+    /** 上次调 Termux 失败的异常原因，显示在错误页，别让人瞎猜。 */
+    private static volatile String lastLaunchErr = "";
     /** 界面在前台时才允许 startService，否则 Android 8+ 按「后台应用」拒掉。 */
     private volatile boolean resumed = false;
     /** 通知卡片的「词」按钮进来时置位，等页面加载完滚到当前歌词行。 */
@@ -248,7 +252,7 @@ public class MainActivity extends Activity {
                 }
                 if (!sent) {
                     launching = false;
-                    fail("调不起 Termux。");
+                    fail("调不起 Termux。" + (lastLaunchErr.isEmpty() ? "" : "（" + lastLaunchErr + "）"));
                     return;
                 }
 
@@ -297,9 +301,30 @@ public class MainActivity extends Activity {
             i.putExtra(X_WORKDIR, dir);
             i.putExtra(X_BG, true);
             i.putExtra(X_SESS, "0");          // 0 = 不切走当前 Termux 会话
-            startService(i);
-            return true;
+
+            // 0.0.7 的意图是「前台执行」，但这里一直在 start-termux 子线程里
+            // startService。Android 8+ 按进程/界面状态判后台，主线程调用最稳。
+            // 顺便把真正抛出的异常带回去显示，别再只报一句「调不起」。
+            final boolean[] ok = {false};
+            final String[] err = {""};
+            final CountDownLatch done = new CountDownLatch(1);
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        startService(i);
+                        ok[0] = true;
+                    } catch (Throwable t) {
+                        err[0] = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
+                        Log.e(TAG, "RUN_COMMAND 失败: " + t);
+                    }
+                    done.countDown();
+                }
+            });
+            try { done.await(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            lastLaunchErr = err[0];
+            return ok[0];
         } catch (Exception e) {
+            lastLaunchErr = e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage());
             Log.e(TAG, "RUN_COMMAND 失败: " + e);
             return false;
         }
