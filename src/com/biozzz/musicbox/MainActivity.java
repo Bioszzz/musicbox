@@ -593,6 +593,20 @@ public class MainActivity extends Activity {
         resumed = true;
         // bootstrap 可能先于 onResume 扫完并 post 了任务；到这里界面已前台，补一次触发
         startTermuxIfNeeded();
+
+        // 关键：bootstrap 只在 onCreate 跑一次。用户退出到后台、进程没被杀、
+        // 期间 Termux 里 Ctrl+C 把服务弄死，再点图标进来时 bootstrap 不会重跑，
+        // launchWanted 也是 false —— 于是永远不拉服务。每次回前台自己探一次。
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int p = prefs().getInt("port", DEF_PORT);
+                if (alive(p)) return;                 // 服务好好的，别动页面
+                launchWanted = true;
+                ui.post(new Runnable() {
+                    @Override public void run() { startTermuxIfNeeded(); }
+                });
+            }
+        }, "resume-probe").start();
     }
 
     @Override

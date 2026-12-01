@@ -576,8 +576,18 @@ public class PlayerService extends Service {
                 .setOnlyAlertOnce(true)
                 .setOngoing(curPlaying)
                 .setShowWhen(false)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .addAction(lyric)
+                .setVisibility(Notification.VISIBILITY_PUBLIC);
+
+        // 华为的系统媒体卡读的是通知自带的进度，光喂 PlaybackState 不动。
+        // 两条路都喂：AOSP 读 session 位置，厂商模板读这个 progress。
+        if (curDurMs > 0) {
+            int pct = (int) (1000L * curPosMs / curDurMs);
+            if (pct < 0) pct = 0;
+            if (pct > 1000) pct = 1000;
+            b.setProgress(1000, pct, false);
+        }
+
+        b.addAction(lyric)
                 .addAction(prev)
                 .addAction(play)
                 .addAction(next)
