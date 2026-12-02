@@ -822,13 +822,43 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    /**
+     * 返回键：先问网页有没有浮层要关，网页没吃才退后台（服务继续放歌）。
+     * 「退出」是另一回事——网页那个退出按钮才停服务+关应用。
+     *
+     * evaluateJavascript 回调是异步的：这里先 return true 占住按键，
+     * 回调里拿到 false 再 moveTaskToBack。onBackPressed 是给手势导航兜底。
+     */
+    private void handleBack() {
+        final WebView w = web;
+        if (w == null) { moveTaskToBack(true); return; }
+        try {
+            w.evaluateJavascript("window.__nativeBack ? window.__nativeBack() : false",
+                new android.webkit.ValueCallback<String>() {
+                    @Override public void onReceiveValue(String value) {
+                        // 网页返回 true = 关掉了一层浮层，壳别动；其余退后台。
+                        if (!"true".equals(value)) moveTaskToBack(true);
+                    }
+                });
+        } catch (Throwable t) {
+            // JS 通道本身有问题（页面没加载完等），别让返回键失灵。
+            moveTaskToBack(true);
+        }
+    }
+
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_BACK) {
-            moveTaskToBack(true);
+            handleBack();
             return true;
         }
         return super.onKeyDown(code, e);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 手势导航下 onKeyDown 未必触发，这里兜底。
+        handleBack();
     }
 
     @Override
