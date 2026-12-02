@@ -230,7 +230,8 @@ public class PlayerService extends Service {
 
     /** 调参页写进来的卡片配置：模式 media(系统 MediaStyle，默认)/custom(自绘小卡) + 各尺寸 JSON。
      *  系统卡的进度条由 SystemUI 画、可拖动；自绘卡只是备选，进度条点不动是 RemoteViews 的固有限制。 */
-    private static String cardMode = "media";
+    // 默认自绘小卡：用户 0.1.2 明确要的。系统卡可从调参页切，模式会落 .userdata。
+    private static String cardMode = "custom";
     private static String cardCfg = null;
 
     static void setCard(String mode, String cfg) {
