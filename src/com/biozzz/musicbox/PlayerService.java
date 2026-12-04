@@ -609,11 +609,22 @@ public class PlayerService extends Service {
         return String.format("%02d:%02d", s / 60, s % 60);
     }
 
+    /** 和网页 CARD_DEFAULT 一致。坏配置/冷启动还没推配置过来时用它兜底，
+     *  保证第一帧就是小卡——以前直接 return 走 XML 原始尺寸，看着像"大卡 bug"。 */
+    private static final String FALLBACK_CARD_CFG =
+            "{\"scale\":45,\"pad\":0,\"art\":58,\"ml\":24,\"mr\":18,\"artistPos\":0,"
+            + "\"artistGap\":6,\"title\":31,\"artist\":13,\"mt2\":16,\"t\":24,"
+            + "\"seekH\":12,\"seekM\":40,\"mt3\":19,\"btnH\":46,\"playH\":46,"
+            + "\"wordGap\":48,\"btnGap\":48,\"btnL\":86,\"btnR\":64}";
+
     /** 把调参页的尺寸套到 RemoteViews 上。API 24+ 才支持运行时改布局尺寸。 */
     private void applyConfig(RemoteViews rv) {
-        if (cardCfg == null || Build.VERSION.SDK_INT < 24) return;
+        if (Build.VERSION.SDK_INT < 24) return;
         try {
-            JSONObject c = new JSONObject(cardCfg);
+            String raw = (cardCfg == null || cardCfg.isEmpty()) ? FALLBACK_CARD_CFG : cardCfg;
+            JSONObject c;
+            try { c = new JSONObject(raw); }
+            catch (Throwable bad) { c = new JSONObject(FALLBACK_CARD_CFG); }
             // 整体缩放：百分比，100=原尺寸。锁屏把卡片裁了就用它整体缩小。
             // 用小数再乘回去，所有尺寸一起缩，避免逐项改。
             float k = c.optInt("scale", 100) / 100f;
