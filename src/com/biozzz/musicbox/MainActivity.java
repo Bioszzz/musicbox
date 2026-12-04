@@ -92,8 +92,9 @@ public class MainActivity extends Activity {
     private volatile boolean resumed = false;
     /** 通知卡片的「词」按钮进来时置位，等页面加载完滚到当前歌词行。 */
     private volatile boolean wantLyric = false;
-    /** 网页当前有没有浮层开着（网页主动上报）。返回键据此同步决定关浮层还是退后台。 */
-    private volatile boolean overlayOpen = false;
+    /** 网页收到返回键时先 ping 一下，表示"我活着、我会处理"，别让超时兜底误退后台。
+     *  决定权全在网页（它最清楚自己开着哪层浮层），壳只提供退后台动作。 */
+    private volatile boolean backPinged = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -589,12 +590,17 @@ public class MainActivity extends Activity {
             PlayerService.setCard(mode, cfg);
         }
 
-        /** 网页浮层状态：有浮层时返回键先关浮层，没浮层才退后台。
-         *  网页用 MutationObserver 自动上报，壳在 onKeyDown 里同步读，
-         *  不再靠 evaluateJavascript 异步回调决定（回调丢了返回键就失灵）。 */
+        /** 网页收到返回键后的回执：表示"我处理了"，取消壳的超时兜底。 */
         @JavascriptInterface
-        public void setBackState(final boolean hasOverlay) {
-            overlayOpen = hasOverlay;
+        public void backPing() { backPinged = true; }
+
+        /** 网页没浮层要关：退后台，服务继续放歌。 */
+        @JavascriptInterface
+        public void background() {
+            backPinged = true;
+            ui.post(new Runnable() {
+                @Override public void run() { moveTaskToBack(true); }
+            });
         }
 
         /** 最近一次崩溃的原文（规范一行）。网页启动时取走，交给服务端写进 .cache。 */
@@ -836,21 +842,25 @@ public class MainActivity extends Activity {
      * 返回键：有浮层先关浮层，没浮层退后台（服务继续放歌）。
      * 「退出」是另一回事——网页那个退出按钮才停服务+关应用。
      *
-     * 浮层状态由网页用 MutationObserver 主动上报（overlayOpen），这里同步读。
-     * 以前靠 evaluateJavascript 的异步回调决定关不关浮层，回调丢了就变成
-     * "按返回直接退后台"；现在判断是同步的，只有关浮层这一动作才发 JS。
+     * 决策全在网页：壳发一次 __nativeBack，网页回执 backPing，
+     * 自己关浮层或调 background() 退后台。壳不猜状态、不 override onBackPressed
+     * （避免双触发），只在 JS 卡住时用 600ms 超时兜底。参考植物斗争-android。
      */
     private void handleBack() {
-        if (overlayOpen) {
-            // 有浮层：只发关浮层指令，壳不动。网页关完会再上报 overlayOpen=false。
-            final WebView w = web;
-            if (w != null) {
-                try { w.evaluateJavascript("window.__nativeBack && window.__nativeBack()", null); }
-                catch (Throwable t) { /* 关不掉也不退后台，留给下一次按键 */ }
+        final WebView w = web;
+        if (w == null) { moveTaskToBack(true); return; }
+        // 决定权交给网页：它开着哪层浮层只有它自己知道。网页处理完会回执 backPing，
+        // 没浮层就调 background() 退后台。壳不猜状态、不做异步判断。
+        backPinged = false;
+        try {
+            w.evaluateJavascript("window.__nativeBack && window.__nativeBack()", null);
+        } catch (Throwable t) { moveTaskToBack(true); return; }
+        // 兜底：页面没加载完/JS 卡住，网页回不了执，600ms 后自己退后台，别让返回键失灵。
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!backPinged) moveTaskToBack(true);
             }
-            return;
-        }
-        moveTaskToBack(true);
+        }, 600);
     }
 
     @Override
@@ -861,12 +871,8 @@ public class MainActivity extends Activity {
         }
         return super.onKeyDown(code, e);
     }
-
-    @Override
-    public void onBackPressed() {
-        // 手势导航下 onKeyDown 未必触发，这里兜底。
-        handleBack();
-    }
+    // 不 override onBackPressed：植物斗争也没 override，只靠 onKeyDown 同步处理。
+    // 两边都 override 会在部分机型上双触发（一次关浮层、一次退后台）。
 
     @Override
     protected void onDestroy() {

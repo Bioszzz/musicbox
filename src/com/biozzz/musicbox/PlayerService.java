@@ -632,11 +632,17 @@ public class PlayerService extends Service {
             catch (Throwable bad) { c = new JSONObject(FALLBACK_CARD_CFG); }
             // 按钮配色：只染按钮图标，不动卡片背景（背景交给系统/华为，
             // 强行塞色会跟通知栏其它部分有色差）。空的/坏的就回退白色。
-            String bc = c.optString("btnColor", "");
-            if (bc != null && !bc.isEmpty()) {
-                try { btnTint = Color.parseColor(bc); }
-                catch (Throwable bad) { btnTint = 0xFFFFFFFF; }
-            } else btnTint = 0xFFFFFFFF;
+            btnTint = parseColor(c.optString("btnColor", ""), 0xFFFFFFFF);
+            // 文字色同理：歌名/歌手/时间。华为浅色主题把背景改白后，
+            // 原本的白字也看不见，得跟着方案一起染深。
+            int titleTint = parseColor(c.optString("titleColor", ""), 0xFFFFFFFF);
+            int subTint = parseColor(c.optString("subColor", ""), 0xFF9A9AA0);
+            rv.setTextColor(R.id.title, titleTint);
+            rv.setTextColor(R.id.title_side, titleTint);
+            rv.setTextColor(R.id.artist, subTint);
+            rv.setTextColor(R.id.artist_side, subTint);
+            rv.setTextColor(R.id.pos, subTint);
+            rv.setTextColor(R.id.dur, subTint);
 
             // 整体缩放：百分比，100=原尺寸。锁屏把卡片裁了就用它整体缩小。
             // 用小数再乘回去，所有尺寸一起缩，避免逐项改。
@@ -697,6 +703,13 @@ public class PlayerService extends Service {
     }
 
     private static int sc(int v, float k) { return Math.round(v * k); }
+
+    /** 解析 #RRGGBB，空/坏就用兜底色。 */
+    private static int parseColor(String s, int fallback) {
+        if (s == null || s.isEmpty()) return fallback;
+        try { return Color.parseColor(s); }
+        catch (Throwable bad) { return fallback; }
+    }
 
     private int dp(int v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
