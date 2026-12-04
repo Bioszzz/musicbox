@@ -695,27 +695,9 @@ public class PlayerService extends Service {
         rv.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, sp);
     }
 
-    /** 颜色在运行时强制设一遍。布局里虽然写死了深底白字，但华为浅色主题下
-     *  会接管通知文字色（改成深字），深字画在深底上就看不清。
-     *  RemoteViews 的 set* action 在 inflate 之后执行，优先级高于 XML 静态色。 */
-    private void forceDarkCard(RemoteViews rv) {
-        try {
-            rv.setInt(R.id.root, "setBackgroundColor", 0xFF232326);
-            rv.setTextColor(R.id.title,      0xFFFFFFFF);
-            rv.setTextColor(R.id.title_side, 0xFFFFFFFF);
-            rv.setTextColor(R.id.artist,     0xFF9A9AA0);
-            rv.setTextColor(R.id.artist_side,0xFF9A9AA0);
-            rv.setTextColor(R.id.pos,        0xFFA8A8AE);
-            rv.setTextColor(R.id.dur,        0xFFA8A8AE);
-        } catch (Throwable t) {
-            CrashHandler.report("forceDarkCard", t);
-        }
-    }
-
     /** 填充一张卡片布局：收起态和展开态共用一套数据绑定。 */
     private RemoteViews fill(RemoteViews rv, boolean big) {
         applyConfig(rv);
-        forceDarkCard(rv);
         Bitmap art = currentArt();
         if (art != null) rv.setImageViewBitmap(R.id.art, art);
 
