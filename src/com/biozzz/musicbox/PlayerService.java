@@ -233,6 +233,11 @@ public class PlayerService extends Service {
     // 默认自绘小卡：用户 0.1.2 明确要的。系统卡可从调参页切，模式会落 .userdata。
     private static String cardMode = "custom";
     private static String cardCfg = null;
+    /** 按钮颜色。华为只改通知背景/文字色，改不了我们画的 bitmap——
+     *  浅色主题下背景变白、按钮还是白的就看不见。调参页给一套配色，
+     *  只染按钮（播放/上一首/下一首/词/未收藏心形），不动背景避免色差。
+     *  已收藏红心是状态色，保留红色。 */
+    private static int btnTint = 0xFFFFFFFF;
 
     static void setCard(String mode, String cfg) {
         cardMode = ("media".equals(mode)) ? "media" : "custom";
@@ -479,7 +484,7 @@ public class PlayerService extends Service {
         Bitmap b = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(Color.WHITE);
+        p.setColor(btnTint);
         p.setStyle(Paint.Style.FILL);
         switch (kind) {
             case IC_PLAY: {
@@ -536,7 +541,7 @@ public class PlayerService extends Service {
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(0xFF3A3A3D);
                 c.drawCircle(48, 48, 46, p);
-                p.setColor(Color.WHITE);
+                p.setColor(btnTint);
                 // 喇叭：左边一个方块 + 一个梯形
                 Path sp = new Path();
                 sp.moveTo(24, 39); sp.lineTo(35, 39); sp.lineTo(51, 25);
@@ -625,6 +630,14 @@ public class PlayerService extends Service {
             JSONObject c;
             try { c = new JSONObject(raw); }
             catch (Throwable bad) { c = new JSONObject(FALLBACK_CARD_CFG); }
+            // 按钮配色：只染按钮图标，不动卡片背景（背景交给系统/华为，
+            // 强行塞色会跟通知栏其它部分有色差）。空的/坏的就回退白色。
+            String bc = c.optString("btnColor", "");
+            if (bc != null && !bc.isEmpty()) {
+                try { btnTint = Color.parseColor(bc); }
+                catch (Throwable bad) { btnTint = 0xFFFFFFFF; }
+            } else btnTint = 0xFFFFFFFF;
+
             // 整体缩放：百分比，100=原尺寸。锁屏把卡片裁了就用它整体缩小。
             // 用小数再乘回去，所有尺寸一起缩，避免逐项改。
             float k = c.optInt("scale", 100) / 100f;
