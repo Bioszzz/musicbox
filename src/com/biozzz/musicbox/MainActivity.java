@@ -92,6 +92,8 @@ public class MainActivity extends Activity {
     private volatile boolean resumed = false;
     /** 通知卡片的「词」按钮进来时置位，等页面加载完滚到当前歌词行。 */
     private volatile boolean wantLyric = false;
+    /** 网页当前有没有浮层开着（网页主动上报）。返回键据此同步决定关浮层还是退后台。 */
+    private volatile boolean overlayOpen = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -587,6 +589,14 @@ public class MainActivity extends Activity {
             PlayerService.setCard(mode, cfg);
         }
 
+        /** 网页浮层状态：有浮层时返回键先关浮层，没浮层才退后台。
+         *  网页用 MutationObserver 自动上报，壳在 onKeyDown 里同步读，
+         *  不再靠 evaluateJavascript 异步回调决定（回调丢了返回键就失灵）。 */
+        @JavascriptInterface
+        public void setBackState(final boolean hasOverlay) {
+            overlayOpen = hasOverlay;
+        }
+
         /** 最近一次崩溃的原文（规范一行）。网页启动时取走，交给服务端写进 .cache。 */
         @JavascriptInterface
         public String getCrashLog() {
@@ -823,27 +833,24 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 返回键：先问网页有没有浮层要关，网页没吃才退后台（服务继续放歌）。
+     * 返回键：有浮层先关浮层，没浮层退后台（服务继续放歌）。
      * 「退出」是另一回事——网页那个退出按钮才停服务+关应用。
      *
-     * evaluateJavascript 回调是异步的：这里先 return true 占住按键，
-     * 回调里拿到 false 再 moveTaskToBack。onBackPressed 是给手势导航兜底。
+     * 浮层状态由网页用 MutationObserver 主动上报（overlayOpen），这里同步读。
+     * 以前靠 evaluateJavascript 的异步回调决定关不关浮层，回调丢了就变成
+     * "按返回直接退后台"；现在判断是同步的，只有关浮层这一动作才发 JS。
      */
     private void handleBack() {
-        final WebView w = web;
-        if (w == null) { moveTaskToBack(true); return; }
-        try {
-            w.evaluateJavascript("window.__nativeBack ? window.__nativeBack() : false",
-                new android.webkit.ValueCallback<String>() {
-                    @Override public void onReceiveValue(String value) {
-                        // 网页返回 true = 关掉了一层浮层，壳别动；其余退后台。
-                        if (!"true".equals(value)) moveTaskToBack(true);
-                    }
-                });
-        } catch (Throwable t) {
-            // JS 通道本身有问题（页面没加载完等），别让返回键失灵。
-            moveTaskToBack(true);
+        if (overlayOpen) {
+            // 有浮层：只发关浮层指令，壳不动。网页关完会再上报 overlayOpen=false。
+            final WebView w = web;
+            if (w != null) {
+                try { w.evaluateJavascript("window.__nativeBack && window.__nativeBack()", null); }
+                catch (Throwable t) { /* 关不掉也不退后台，留给下一次按键 */ }
+            }
+            return;
         }
+        moveTaskToBack(true);
     }
 
     @Override
