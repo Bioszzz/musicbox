@@ -2,7 +2,9 @@ package com.biozzz.musicbox;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -13,6 +15,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.widget.SeekBar;
@@ -93,11 +97,38 @@ public class MainActivity extends Activity {
     /** 通知卡片的「词」按钮进来时置位，等页面加载完滚到当前歌词行。 */
     private volatile boolean wantLyric = false;
 
+    /* ---- 服务心跳 ----
+     * 壳只在启动/回前台探活。可页面一旦加载完就只认自己那套 JS：
+     * 服务半路被系统收走，页面照样能切界面，只是 fetch 全失败 ——
+     * 表现就是「点哪首都是同一首」（audio.src 根本没被换掉）。
+     * 所以前台待着的时候也每 25s 探一次，发现真死了就重拉 Termux + 重载页面。 */
+    static final int BEAT_MS = 25000;
+    private volatile boolean beating = false;
+    private int beatMiss = 0;
+    private final Runnable beat = new Runnable() {
+        @Override public void run() {
+            if (!beating) return;
+            final int port = prefs().getInt("port", DEF_PORT);
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    final boolean ok = ping(port);
+                    ui.post(new Runnable() {
+                        @Override public void run() { onBeat(ok); }
+                    });
+                }
+            }, "beat").start();
+            ui.postDelayed(this, BEAT_MS);
+        }
+    };
+
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         CrashHandler.install(this);
+        // 装完新 APK、系统却没杀掉旧进程时（华为 AMS 漏杀过），内存里跑的还是旧代码：
+        // 页面是新的、壳是旧的，桥方法对不上就崩。这里先自杀换一次代码，再正常启动。
+        if (staleCodeCheck()) return;
         inst = this;
         Intent boot = getIntent();
         if (boot != null) {
@@ -375,23 +406,121 @@ public class MainActivity extends Activity {
             c.setReadTimeout(800);
             c.setRequestMethod("GET");
             if (c.getResponseCode() != 200) return false;
-
-            InputStream in = c.getInputStream();
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n, total = 0;
-            while ((n = in.read(buf)) > 0 && total < 262144) {   // 最多读 256KB
-                bo.write(buf, 0, n);
-                total += n;
-            }
-            in.close();
-            String html = new String(bo.toByteArray(), "UTF-8");
+            String html = readText(c.getInputStream(), 262144);   // 最多读 256KB
             return html.contains("曲库") || html.contains(PROBE_MARK);
         } catch (Exception e) {
             return false;
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /** 心跳用：优先打轻量的 /api/ping；不认这个路由的老服务退回读首页。 */
+    static boolean ping(int port) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/ping").openConnection();
+            c.setConnectTimeout(500);
+            c.setReadTimeout(1500);
+            if (c.getResponseCode() == 200) {
+                return readText(c.getInputStream(), 32).contains("ok");
+            }
+        } catch (Exception e) {
+            // 404（老服务没这路由）/ 连不上 —— 交回 alive() 判
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        return alive(port);
+    }
+
+    /** 读最多 max 字节。 */
+    static String readText(InputStream in, int max) throws Exception {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[8192];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0 && total < max) {
+                bo.write(buf, 0, n);
+                total += n;
+            }
+        } finally {
+            try { in.close(); } catch (Exception ignored) { }
+        }
+        return new String(bo.toByteArray(), "UTF-8");
+    }
+
+    /* ==================== 版本自检 / 心跳 ==================== */
+
+    /**
+     * 内存里的代码是不是比装着的 APK 老？
+     *
+     * 依据：包的 lastUpdateTime 明显晚于本进程的启动时刻 —— 说明这段代码是在旧包里加载的。
+     * 场景：退出按钮只 finish() 时进程会留在 cached 池；装新 APK 时 AMS 偶尔漏杀
+     * （exit-info 里会留一行 "No entry in mProcessNames"），于是同一个进程接着跑旧 dex，
+     * 表现就是「装的是 0.1.12、跑的是上一版」，页面新壳旧、桥方法对不上。
+     *
+     * 处理：排一个 800ms 后拉起自己的闹钟，再杀掉本进程 —— 强制换一次代码。
+     * 正常启动时进程一定晚于 APK，这里不会触发。
+     */
+    private boolean staleCodeCheck() {
+        if (Build.VERSION.SDK_INT < 24) return false;      // getStartElapsedRealtime 要 24
+        try {
+            long up        = SystemClock.elapsedRealtime();
+            long startWall = System.currentTimeMillis() - up + Process.getStartElapsedRealtime();
+            long updated   = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).lastUpdateTime;
+            if (updated <= startWall + 5000L) return false;   // 5s 容差，防止时钟被跳一下
+            Log.w(TAG, "内存里的代码比 APK 老（进程 " + startWall + " vs APK " + updated + "），自杀换新");
+            Intent self = new Intent(this, MainActivity.class);
+            self.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            int piFlags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+            PendingIntent pi = PendingIntent.getActivity(this, 0x4D42, self, piFlags);
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am != null) am.set(AlarmManager.ELAPSED_REALTIME, up + 800L, pi);
+            Process.killProcess(Process.myPid());
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "版本自检失败（忽略）: " + t);
+            return false;
+        }
+    }
+
+    private void startBeat() {
+        if (beating || !resumed) return;
+        beating = true;
+        beatMiss = 0;
+        ui.removeCallbacks(beat);
+        ui.postDelayed(beat, BEAT_MS);
+    }
+
+    private void stopBeat() {
+        beating = false;
+        beatMiss = 0;
+        ui.removeCallbacks(beat);
+    }
+
+    /** 心跳回执：两次探不通 + 复探还探不通，才认定服务没了。 */
+    private void onBeat(boolean ok) {
+        if (!beating) return;
+        if (ok) { beatMiss = 0; return; }
+        beatMiss++;
+        Log.w(TAG, "心跳失败 " + beatMiss + " 次");
+        if (beatMiss < 2) return;          // 偶尔慢一次不算死
+        beatMiss = 0;
+        final int port = prefs().getInt("port", DEF_PORT);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                if (ping(port)) return;    // 复探通了 = 只是刚才忙，什么都不做
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!beating) return;
+                        Log.w(TAG, "服务两次探不通，重拉 Termux");
+                        launchWanted = true;
+                        startTermuxIfNeeded();   // 起来后它自己 load() → 页面重载
+                    }
+                });
+            }
+        }, "beat-recheck").start();
     }
 
     private void load(final int port) {
@@ -611,14 +740,22 @@ public class MainActivity extends Activity {
             return Updater.current(MainActivity.this);
         }
 
-        /** 网页点退出：本地曲库服务已经停了，这里停前台服务并关掉应用。 */
+        /** 网页点退出：本地曲库服务已经停了，这里停前台服务、关掉界面、再杀掉进程。
+         *
+         * finish() 只销毁界面，进程会留在系统的 cached 池里 —— 下次点图标复用同一个进程，
+         * 已加载的旧 dex 原样接着跑。要真退出就必须 killProcess（0.1.13）。 */
         @JavascriptInterface
         public void exit() {
             ui.post(new Runnable() {
                 @Override public void run() {
+                    stopBeat();
                     try { stopService(new Intent(MainActivity.this, PlayerService.class)); }
                     catch (Throwable t) { Log.w(TAG, "停服务失败: " + t); }
-                    finish();
+                    try { finishAndRemoveTask(); } catch (Throwable t) { finish(); }
+                    // 给 finishAndRemoveTask 的 binder 事务留一点时间，再收进程
+                    ui.postDelayed(new Runnable() {
+                        @Override public void run() { Process.killProcess(Process.myPid()); }
+                    }, 250);
                 }
             });
         }
@@ -814,11 +951,14 @@ public class MainActivity extends Activity {
                 });
             }
         }, "resume-probe").start();
+
+        startBeat();   // 前台待着的时候也别让服务死得无声无息
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        stopBeat();
         super.onPause();
     }
 
@@ -850,6 +990,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopBeat();
         inst = null;
         super.onDestroy();
     }
