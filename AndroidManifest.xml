@@ -5,8 +5,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.biozzz.musicbox"
-    android:versionCode="110"
-    android:versionName="0.1.10">
+    android:versionCode="111"
+    android:versionName="0.1.11">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

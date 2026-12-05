@@ -92,9 +92,6 @@ public class MainActivity extends Activity {
     private volatile boolean resumed = false;
     /** 通知卡片的「词」按钮进来时置位，等页面加载完滚到当前歌词行。 */
     private volatile boolean wantLyric = false;
-    /** 网页收到返回键时先 ping 一下，表示"我活着、我会处理"，别让超时兜底误退后台。
-     *  决定权全在网页（它最清楚自己开着哪层浮层），壳只提供退后台动作。 */
-    private volatile boolean backPinged = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -590,19 +587,6 @@ public class MainActivity extends Activity {
             PlayerService.setCard(mode, cfg);
         }
 
-        /** 网页收到返回键后的回执：表示"我处理了"，取消壳的超时兜底。 */
-        @JavascriptInterface
-        public void backPing() { backPinged = true; }
-
-        /** 网页没浮层要关：退后台，服务继续放歌。 */
-        @JavascriptInterface
-        public void background() {
-            backPinged = true;
-            ui.post(new Runnable() {
-                @Override public void run() { moveTaskToBack(true); }
-            });
-        }
-
         /** 最近一次崩溃的原文（规范一行）。网页启动时取走，交给服务端写进 .cache。 */
         @JavascriptInterface
         public String getCrashLog() {
@@ -839,28 +823,18 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 返回键：有浮层先关浮层，没浮层退后台（服务继续放歌）。
-     * 「退出」是另一回事——网页那个退出按钮才停服务+关应用。
+     * 返回键：只关一层浮层，关完就停 —— 不退后台、不回桌面。
+     * 关掉浮层界面自然会变（浮层消失），但 app 留在前台原界面。
+     * 「退出」是另一回事——设置里那个退出按钮才停服务+关应用。
      *
-     * 决策全在网页：壳发一次 __nativeBack，网页回执 backPing，
-     * 自己关浮层或调 background() 退后台。壳不猜状态、不 override onBackPressed
-     * （避免双触发），只在 JS 卡住时用 600ms 超时兜底。参考植物斗争-android。
+     * 壳只发一次 JS 给网页，网页自己判断关哪一层；壳完全不插手后续动作，
+     * 不再回执、不再超时兜底 moveTaskToBack，也不 override onBackPressed（避免双触发）。
      */
     private void handleBack() {
         final WebView w = web;
-        if (w == null) { moveTaskToBack(true); return; }
-        // 决定权交给网页：它开着哪层浮层只有它自己知道。网页处理完会回执 backPing，
-        // 没浮层就调 background() 退后台。壳不猜状态、不做异步判断。
-        backPinged = false;
-        try {
-            w.evaluateJavascript("window.__nativeBack && window.__nativeBack()", null);
-        } catch (Throwable t) { moveTaskToBack(true); return; }
-        // 兜底：页面没加载完/JS 卡住，网页回不了执，600ms 后自己退后台，别让返回键失灵。
-        ui.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (!backPinged) moveTaskToBack(true);
-            }
-        }, 600);
+        if (w == null) return;
+        try { w.evaluateJavascript("window.__nativeBack && window.__nativeBack()", null); }
+        catch (Throwable t) { /* 什么都不做：返回键只关浮层，不该动界面 */ }
     }
 
     @Override
