@@ -24,14 +24,20 @@ import android.widget.TextView;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -97,29 +103,20 @@ public class MainActivity extends Activity {
     /** 通知卡片的「词」按钮进来时置位，等页面加载完滚到当前歌词行。 */
     private volatile boolean wantLyric = false;
 
-    /* ---- 服务心跳 ----
-     * 壳只在启动/回前台探活。可页面一旦加载完就只认自己那套 JS：
-     * 服务半路被系统收走，页面照样能切界面，只是 fetch 全失败 ——
-     * 表现就是「点哪首都是同一首」（audio.src 根本没被换掉）。
-     * 所以前台待着的时候也每 25s 探一次，发现真死了就重拉 Termux + 重载页面。 */
-    static final int BEAT_MS = 25000;
-    private volatile boolean beating = false;
-    private int beatMiss = 0;
-    private final Runnable beat = new Runnable() {
-        @Override public void run() {
-            if (!beating) return;
-            final int port = prefs().getInt("port", DEF_PORT);
-            new Thread(new Runnable() {
-                @Override public void run() {
-                    final boolean ok = ping(port);
-                    ui.post(new Runnable() {
-                        @Override public void run() { onBeat(ok); }
-                    });
-                }
-            }, "beat").start();
-            ui.postDelayed(this, BEAT_MS);
-        }
-    };
+    /** WebView 渲染进程被系统收走时的重建计数：30 秒内连着崩就别无限重建。 */
+    private long lastGoneAt = 0;
+    private int goneCount = 0;
+
+    /* ---- 没有心跳（0.1.14 起） ----
+     * 0.1.13 试过「前台每 25s 探一次，死了自动重拉」。实测下来这套机制在
+     * swap 吃紧的机器上必然误判：探活只给 2 秒（500ms 连接 + 1500ms 读），
+     * 而 python 一被换出、或点更新时 fork 出 git，2 秒内都回不了话。判死后
+     * 又没查端口，直接重拉 —— 老服务明明占着 8000，新 python 必然
+     * 「Address already in use」秒退（server.log 里 23 条 exit=1 全是这么来的），
+     * 每次还顺手 reload 页面，把用户正在做的事（比如点更新）打断。
+     *
+     * 现在改成：壳只管「启动时探一次 + 起服务」，存活判断交给用户 ——
+     * 页面右上角有个 ⟳，点一下才探、才拉（Bridge.reconnect）。 */
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -130,6 +127,7 @@ public class MainActivity extends Activity {
         // 页面是新的、壳是旧的，桥方法对不上就崩。这里先自杀换一次代码，再正常启动。
         if (staleCodeCheck()) return;
         inst = this;
+        loadWebLog();          // 接上上次没交出去的网页日志
         Intent boot = getIntent();
         if (boot != null) {
             wantLyric = boot.getBooleanExtra("lyric", false);
@@ -164,6 +162,50 @@ public class MainActivity extends Activity {
                     wantOutput = false;
                     openOutputSwitcher();
                 }
+            }
+
+            /* WebView 的渲染进程被系统收走（swap 吃紧时 iAware 清场就会这样）。
+             * 以前这里什么都没写：渲染进程一死，页面就僵在那儿，看着像「服务死了」，
+             * 可点 ⟳ 又探得出服务正常 —— 两条路各说各话，最难查的一种状态。
+             *
+             * 必须返回 true 表示自己处理；返回 false 或者干脆不重写，系统会把整个
+             * App 一起杀掉。重建只能走 recreate()：这个 WebView 实例已经废了，
+             * 在上面调任何方法都会抛异常。 */
+            @Override
+            public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+                boolean crash = (d != null) && d.didCrash();
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastGoneAt > 30000L) goneCount = 0;
+                lastGoneAt = now;
+                goneCount++;
+                appendWebLog("[壳] WebView 渲染进程没了 didCrash=" + crash
+                        + " fd=" + fdCount() + " 30 秒内第 " + goneCount + " 次");
+                if (goneCount > 3) {
+                    fail("页面渲染进程反复被系统收走（30 秒内 " + goneCount
+                            + " 次）。点重试再来一次。");
+                    return true;
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        try { recreate(); } catch (Throwable t) { fail("页面重建失败：" + t); }
+                    }
+                });
+                return true;
+            }
+
+            /* 主文档加载失败（服务没起来、或者壳刚拉 Termux 还没就绪）。只记一笔，
+             * 不自己 reload —— 服务真没起来的话 reload 会无限循环。 */
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError e) {
+                if (req == null || !req.isForMainFrame()) return;   // 子资源失败交给页面自己兜
+                appendWebLog("[壳] 页面加载失败 " + (e == null ? "?"
+                        : (e.getErrorCode() + " " + e.getDescription())));
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public void onReceivedError(WebView v, int code, String desc, String url) {
+                appendWebLog("[壳] 页面加载失败（旧接口）" + code + " " + desc);
             }
         });
 
@@ -415,7 +457,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 心跳用：优先打轻量的 /api/ping；不认这个路由的老服务退回读首页。 */
+    /** 重连时用：优先打轻量的 /api/ping；不认这个路由的老服务退回读首页。 */
     static boolean ping(int port) {
         HttpURLConnection c = null;
         try {
@@ -485,42 +527,18 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void startBeat() {
-        if (beating || !resumed) return;
-        beating = true;
-        beatMiss = 0;
-        ui.removeCallbacks(beat);
-        ui.postDelayed(beat, BEAT_MS);
-    }
-
-    private void stopBeat() {
-        beating = false;
-        beatMiss = 0;
-        ui.removeCallbacks(beat);
-    }
-
-    /** 心跳回执：两次探不通 + 复探还探不通，才认定服务没了。 */
-    private void onBeat(boolean ok) {
-        if (!beating) return;
-        if (ok) { beatMiss = 0; return; }
-        beatMiss++;
-        Log.w(TAG, "心跳失败 " + beatMiss + " 次");
-        if (beatMiss < 2) return;          // 偶尔慢一次不算死
-        beatMiss = 0;
-        final int port = prefs().getInt("port", DEF_PORT);
-        new Thread(new Runnable() {
-            @Override public void run() {
-                if (ping(port)) return;    // 复探通了 = 只是刚才忙，什么都不做
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        if (!beating) return;
-                        Log.w(TAG, "服务两次探不通，重拉 Termux");
-                        launchWanted = true;
-                        startTermuxIfNeeded();   // 起来后它自己 load() → 页面重载
-                    }
-                });
-            }
-        }, "beat-recheck").start();
+    /** 端口上有没有人 listen。比 HTTP 探活可靠：服务忙到没法回 HTTP 时，端口照样是开的。 */
+    static boolean portOpen(int port) {
+        Socket s = null;
+        try {
+            s = new Socket();
+            s.connect(new InetSocketAddress("127.0.0.1", port), 400);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (s != null) try { s.close(); } catch (Throwable ignored) { }
+        }
     }
 
     private void load(final int port) {
@@ -642,6 +660,62 @@ public class MainActivity extends Activity {
 
     /* ==================== 网页桥 ==================== */
 
+    /* ---- 网页日志攒着，等能连上再交给服务写 .cache（0.1.15） ----
+     * 壳写不了 /storage/emulated/0（分区 + 权限），只写 logcat 又等于没写 ——
+     * 用户看不见，还得插着 adb 才能读。所以走项目里已有的那条路：
+     *   壳先攒着 -> 页面能连上服务时来取走 -> POST /api/crash -> 服务写 曲库/.cache/
+     * 故障期间页面取不走，日志就一直攒着，不丢。
+     * 另外内存里这份在 onPause 落一次到本地配置，壳被系统直接收走也能接上。 */
+    private final Object webLogLock = new Object();
+    private final ArrayList<String> webLogBuf = new ArrayList<String>();
+    static final int WEBLOG_MAX = 400;            // 条数上限，超了丢最老的
+    static final int WEBLOG_MAX_CHARS = 60000;    // 单次取走的字节上限
+
+    private static String nowStamp() {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                java.util.Locale.US).format(new java.util.Date());
+    }
+
+    /** 记一条网页侧日志。桥线程和主线程都会写，加锁。 */
+    private void appendWebLog(String msg) {
+        if (msg == null || msg.isEmpty()) return;
+        String line = "[" + nowStamp() + "] " + msg;
+        synchronized (webLogLock) {
+            webLogBuf.add(line);
+            while (webLogBuf.size() > WEBLOG_MAX) webLogBuf.remove(0);
+        }
+    }
+
+    /** 壳可能被系统直接收走，内存这份要落进本地配置，下次起来接着攒。 */
+    private void saveWebLog() {
+        synchronized (webLogLock) {
+            if (webLogBuf.isEmpty()) return;
+            StringBuilder sb = new StringBuilder();
+            for (String s : webLogBuf) sb.append(s).append('\n');
+            prefs().edit().putString("webLog", sb.toString()).apply();
+        }
+    }
+
+    private void loadWebLog() {
+        String s = prefs().getString("webLog", "");
+        if (s == null || s.isEmpty()) return;
+        synchronized (webLogLock) {
+            webLogBuf.clear();
+            for (String ln : s.split("\n")) if (!ln.isEmpty()) webLogBuf.add(ln);
+            while (webLogBuf.size() > WEBLOG_MAX) webLogBuf.remove(0);
+        }
+    }
+
+    /** 本进程打开的文件 / socket 数。一路涨到几千就是泄漏，WebView 新连接会建不起来。 */
+    static int fdCount() {
+        try {
+            String[] a = new File("/proc/self/fd").list();
+            return a == null ? -1 : a.length;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     private class Bridge {
         @JavascriptInterface
         public void report(final String title, final String artist,
@@ -704,9 +778,29 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** 网页侧的日志。早先只往 logcat 打一行就算了，用户根本看不到。
+         *  现在攒进缓冲区，等页面能连上服务时由 takeLog() 取走、落到 曲库/.cache。 */
         @JavascriptInterface
         public void log(final String msg) {
-            Log.i(TAG, "web: " + msg);
+            appendWebLog("web: " + msg);
+        }
+
+        /** 页面来取走攒下的日志，取完清空（连本地配置那份一起清）。
+         *  页面拿不到服务（网络不通）时不该来取 —— 否则日志白清空，所以页面那边
+         *  先自己 ping 一次，通了才调这里。 */
+        @JavascriptInterface
+        public String takeLog() {
+            synchronized (webLogLock) {
+                if (webLogBuf.isEmpty()) return "";
+                StringBuilder sb = new StringBuilder();
+                for (String s : webLogBuf) {
+                    if (sb.length() + s.length() + 1 > WEBLOG_MAX_CHARS) break;
+                    sb.append(s).append('\n');
+                }
+                webLogBuf.clear();
+                prefs().edit().remove("webLog").apply();
+                return sb.toString();
+            }
         }
 
         /** 通知卡调参：web 把模式和尺寸传下来，只更新内存里的通知，不落盘。
@@ -748,7 +842,6 @@ public class MainActivity extends Activity {
         public void exit() {
             ui.post(new Runnable() {
                 @Override public void run() {
-                    stopBeat();
                     try { stopService(new Intent(MainActivity.this, PlayerService.class)); }
                     catch (Throwable t) { Log.w(TAG, "停服务失败: " + t); }
                     try { finishAndRemoveTask(); } catch (Throwable t) { finish(); }
@@ -791,6 +884,81 @@ public class MainActivity extends Activity {
                     load(p);
                 }
             });
+        }
+
+        /**
+         * 网页右上角的 ⟳：用户主动要一次重连。壳不再自己判活 —— 0.1.14 去掉心跳和
+         * onResume 探活，就是因为它们「2 秒没回话就判死」在 swap 吃紧的机器上必然误判：
+         * 点更新时 python 一 fork git，探活就超时，于是白拉一个 python（8000 被老服务
+         * 占着，新进程 Address already in use 秒退）并顺手 reload 页面，把用户正在等的
+         * 请求掐断（server.log 里 23 条启动、22 条 exit=1 全是这么来的）。
+         *
+         * 现在把「要不要重连」交给用户，点一下才做。
+         *
+         * 0.1.15 起页面会先自己 fetch 一次 /api/ping，把结果当 pageState 传进来 ——
+         * 那条走的是 WebView 的网络栈，跟壳这边用 HttpURLConnection 探活是两条路。
+         * 两条路对不上就说明问题在 WebView 那边，光看壳的探测会误报成「服务正常」。
+         *
+         * 判定：
+         *   壳通 + 页面通          → 服务正常，什么都不动
+         *   壳通 + 页面不通        → WebView 的网络栈坏了，重载页面重建连接（stale）
+         *   壳不通 + 端口没人听    → 服务真没了，拉 Termux（gone）
+         *   壳不通 + 端口开着      → 进程卡住，重载页面（hung）
+         */
+        @JavascriptInterface
+        public void reconnect() {
+            reconnectWith(null);            // 老页面不会自检，按壳的结果为准
+        }
+
+        /** 新页面（0.1.15 起）先用自己的一次 fetch 探过，再把结果带进来。
+         *  pageState：page-ok / page-dead / null（老页面没这个能力）。
+         *  单独起个名字而不是重载 reconnect() —— WebView 的桥对同名重载方法
+         *  匹配不可靠，宁可多一个方法名也别赌。 */
+        @JavascriptInterface
+        public void reconnectWith(final String pageState) {
+            final boolean pageOk = "page-ok".equals(pageState);
+            final boolean pageKnown = pageOk || "page-dead".equals(pageState);
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    final int port = prefs().getInt("port", DEF_PORT);
+                    final boolean httpOk = ping(port);
+                    final boolean portOk = httpOk || portOpen(port);
+                    final String kind, msg;
+                    if (httpOk && (pageOk || !pageKnown)) {
+                        kind = "ok";
+                        msg = "服务正常";
+                    } else if (httpOk) {
+                        // 壳探得通、页面自己 fetch 不通 —— 问题在 WebView 的网络栈，
+                        // 重载页面才能重建连接。以前这种情况会被误报成「服务正常」。
+                        kind = "stale";
+                        msg = "页面网络坏了，正在重载";
+                        load(port);
+                    } else if (!portOk) {
+                        kind = "gone";
+                        msg = "服务已停，正在拉起 Termux";
+                        launching = false;
+                        launchWanted = true;
+                        startTermuxIfNeeded();     // 起来后它自己 load()，页面会重载
+                    } else {
+                        kind = "hung";
+                        msg = "服务没回话，已重载页面";
+                        load(port);
+                    }
+                    // 这一行就是下次排查的证词：两条路各是什么结果、壳开了多少 fd、
+                    // 最后判成了哪一档。落进 曲库/.cache/crash.log。
+                    appendWebLog("[壳] 重连 页面=" + (pageKnown ? (pageOk ? "通" : "不通") : "老页面没报")
+                            + " 壳探活=" + (httpOk ? "通" : "不通")
+                            + " 端口=" + (portOk ? "开着" : "没人听")
+                            + " fd=" + fdCount() + " 线程=" + Thread.activeCount()
+                            + " → " + kind);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            runJs("window.__reconnectResult&&window.__reconnectResult('"
+                                  + kind + "','" + msg + "')");
+                        }
+                    });
+                }
+            }, "reconnect").start();
         }
     }
 
@@ -938,27 +1106,16 @@ public class MainActivity extends Activity {
         // bootstrap 可能先于 onResume 扫完并 post 了任务；到这里界面已前台，补一次触发
         startTermuxIfNeeded();
 
-        // 关键：bootstrap 只在 onCreate 跑一次。用户退出到后台、进程没被杀、
-        // 期间 Termux 里 Ctrl+C 把服务弄死，再点图标进来时 bootstrap 不会重跑，
-        // launchWanted 也是 false —— 于是永远不拉服务。每次回前台自己探一次。
-        new Thread(new Runnable() {
-            @Override public void run() {
-                int p = prefs().getInt("port", DEF_PORT);
-                if (alive(p)) return;                 // 服务好好的，别动页面
-                launchWanted = true;
-                ui.post(new Runnable() {
-                    @Override public void run() { startTermuxIfNeeded(); }
-                });
-            }
-        }, "resume-probe").start();
-
-        startBeat();   // 前台待着的时候也别让服务死得无声无息
+        // 这里原来还有一个 "resume-probe"：每次回前台 alive() 探一次，探不通就重拉。
+        // 0.1.14 去掉了 —— 它跟心跳是同一个毛病（2 秒没回话就判死），切一次后台
+        // 再回来就可能白拉一次、顺手 reload 页面。现在回前台什么都不做：
+        // 服务要是真断了，页面上的 fetch 会失败并提示「点右上角 ⟳」，由用户决定何时重连。
     }
 
     @Override
     protected void onPause() {
         resumed = false;
-        stopBeat();
+        saveWebLog();          // 内存这份落一次盘，进程被系统收走也不丢
         super.onPause();
     }
 
@@ -990,7 +1147,6 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        stopBeat();
         inst = null;
         super.onDestroy();
     }
