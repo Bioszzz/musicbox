@@ -67,6 +67,7 @@ public class PlayerService extends Service {
         new Thread(new Runnable() {
             @Override public void run() {
                 java.io.FileOutputStream fo = null;
+                boolean ok = false;
                 try {
                     java.io.File f = new java.io.File(dir, "曲库/.cache/native.log");
                     f.getParentFile().mkdirs();
@@ -77,10 +78,16 @@ public class PlayerService extends Service {
                     }
                     fo = new java.io.FileOutputStream(f, true);
                     fo.write(s.getBytes("UTF-8"));
+                    ok = true;
                 } catch (Throwable t) {
+                    // 0.1.19：以前这里是空的 catch —— 壳没有「所有文件访问」权限时，
+                    // 写盘一律 EACCES，异常被吞得干干净净。用户点了半天按钮，
+                    // native.log 一个字节都没有，看着像「指令根本没到」，其实全记丢了。
+                    Log.w(TAG, "nlog 写盘失败，改走内存缓冲: " + t);
                 } finally {
                     try { if (fo != null) fo.close(); } catch (Throwable t) { }
                 }
+                if (!ok) MainActivity.logToBuf(s.trim());
             }
         }, "nlog").start();
     }
@@ -332,7 +339,7 @@ public class PlayerService extends Service {
         else if (Build.VERSION.SDK_INT >= 23) mbflags |= PendingIntent.FLAG_IMMUTABLE;
         session.setMediaButtonReceiver(PendingIntent.getBroadcast(this, 82, mb, mbflags));
         session.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay()        { nlog("收到 play  " + st()); cmd("play"); }
+            @Override public void onPlay()        { nlog("收到 play  " + st()); mkPlaying(); cmd("play"); }
             @Override public void onPause()       { nlog("收到 pause " + st()); mkPaused(); cmd("pause"); }
             @Override public void onSkipToNext()  { nlog("收到 next  " + st()); cmd("next"); }
             @Override public void onSkipToPrevious(){ nlog("收到 prev " + st()); cmd("prev"); }
@@ -381,6 +388,21 @@ public class PlayerService extends Service {
     private void mkPaused() {
         curPlaying = false;
         pushState();
+        redrawIcon();
+    }
+
+    private void mkPlaying() {
+        curPlaying = true;
+        pushState();
+        redrawIcon();
+    }
+
+    /** 只为了换播放/暂停那个图标而重建一次通知。
+     *  必须重建 —— 图标画在 RemoteViews 里（自绘卡）和 addAction 里（系统卡），
+     *  都是建通知那一刻定死的，光改 PlaybackState 不会重画。0.1.18 只 pushState，
+     *  所以「点了立刻翻图标」对自绘卡从来没生效过，用户看到的就是「点了没反应」。 */
+    private void redrawIcon() {
+        try { redraw(); } catch (Throwable t) { Log.w(TAG, "redrawIcon fail: " + t); }
     }
 
     /** 只重推 PlaybackState（不重建通知、不重下封面），给「立刻反馈」用。 */
@@ -952,8 +974,17 @@ public class PlayerService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && intent.getAction() != null) {
-            cmd(intent.getAction());   // 通知按钮点进来
+        String a = (intent == null) ? null : intent.getAction();
+        if (a != null) {
+            // ★ 自绘卡（cardMode=custom，默认就是这个）的按钮走的是
+            //   PendingIntent.getService -> 这里，**不经过 MediaSession.Callback**。
+            //   所以 onPlay/onPause 里那句「立刻翻图标」对自绘卡一次都没生效过。
+            //   用户按播放，图标一动不动、也没有任何提示 —— 看上去就是「点不动」，
+            //   可实际上指令可能已经发进网页了，只是网页那边在慢慢兜底。
+            //   这里跟 session 那条路拉齐：先翻图标，再发指令。
+            if ("play".equals(a)) mkPlaying();
+            else if ("pause".equals(a)) mkPaused();
+            cmd(a);   // 通知按钮点进来
         }
         return START_STICKY;
     }

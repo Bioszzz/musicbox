@@ -128,6 +128,7 @@ public class MainActivity extends Activity {
         if (staleCodeCheck()) return;
         inst = this;
         loadWebLog();          // 接上上次没交出去的网页日志
+        ensureStorage();       // 没有「所有文件访问」就跳一次设置页（native.log 要用）
         Intent boot = getIntent();
         if (boot != null) {
             wantLyric = boot.getBooleanExtra("lyric", false);
@@ -564,6 +565,37 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs() {
         return getSharedPreferences("musicbox", Context.MODE_PRIVATE);
+    }
+
+    /** 「所有文件访问」那把钥匙：壳要往 曲库/.cache 写 native.log 就得先有它。
+     *  Android 11+ 是分区存储，WRITE_EXTERNAL_STORAGE 已经写不了共享目录，
+     *  只有 MANAGE_EXTERNAL_STORAGE（设置里叫「所有文件访问」）能写任意路径。
+     *  没开就跳一次设置页；用户不开也不影响用，nlog 会自动退回内存缓冲。 */
+    private void ensureStorage() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                if (android.os.Environment.isExternalStorageManager()) return;
+                Intent i = new Intent(
+                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        android.net.Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } else if (Build.VERSION.SDK_INT >= 23) {
+                if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED) return;
+                requestPermissions(
+                        new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 91);
+            }
+        } catch (Throwable t) {
+            // 个别 ROM 没有这个设置页：不跳也行，日志退回内存那条路
+            Log.w(TAG, "申请存储权限失败: " + t);
+        }
+    }
+
+    /** 给 PlayerService.nlog 的退路：没有存储权限时，日志先进内存缓冲，
+     *  等页面连上服务再经 /api/crash 落到 曲库/.cache —— 总比什么都没留下强。 */
+    static void logToBuf(String msg) {
+        MainActivity a = inst;
+        if (a != null) a.appendWebLog(msg);
     }
 
     /* ==================== 兜底页面 ==================== */
