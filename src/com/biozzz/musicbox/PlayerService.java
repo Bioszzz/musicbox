@@ -50,6 +50,49 @@ public class PlayerService extends Service {
     static final int NID = 1001;
 
     private static PlayerService inst;
+
+    /* ===== 通知栏按钮的证词（0.1.18） =====
+     * 按钮由系统派发到本服务，指令再由 runJs 送进网页。中间任何一段断了，
+     * 用户看到的现象都一模一样：「点了没反应」。所以每次点击记三行：
+     *   收到 xxx / 发出 xxx web=在|没了 / 回执 xxx（没有回执就是没进网页）
+     * 三条一对，就能分开「指令没进网页」和「网页执行了但媒体管线死了」。
+     * 只在按键时写，不做定时刷盘；一次点击最多三四行，FUSE 写一行的开销可以忽略。 */
+    static void nlog(String line) {
+        final String s = new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS",
+                java.util.Locale.US).format(new java.util.Date()) + " " + line + "\n";
+        PlayerService svc = inst;
+        final String dir = svc == null ? "/storage/emulated/0/我的工具/music"
+                : svc.getSharedPreferences("musicbox", MODE_PRIVATE)
+                     .getString("dir", "/storage/emulated/0/我的工具/music");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                java.io.FileOutputStream fo = null;
+                try {
+                    java.io.File f = new java.io.File(dir, "曲库/.cache/native.log");
+                    f.getParentFile().mkdirs();
+                    if (f.length() > 512 * 1024) {          // 长到半兆就换名，别无限长
+                        java.io.File old = new java.io.File(f.getPath() + ".1");
+                        if (old.exists()) old.delete();
+                        f.renameTo(old);
+                    }
+                    fo = new java.io.FileOutputStream(f, true);
+                    fo.write(s.getBytes("UTF-8"));
+                } catch (Throwable t) {
+                } finally {
+                    try { if (fo != null) fo.close(); } catch (Throwable t) { }
+                }
+            }
+        }, "nlog").start();
+    }
+    /** 网页执行完一条指令后的回执（经 MainActivity.Bridge.ack 进来）。 */
+    static void ack(String action, String detail) {
+        nlog("回执 " + action + " | " + detail);
+    }
+    private String st() {
+        return "state=" + (curPlaying ? "PLAYING" : "PAUSED")
+                + " pos=" + (curPosMs / 1000.0) + " dur=" + (curDurMs / 1000.0);
+    }
+
     private MediaSession session;
     private NotificationManager nm;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -289,15 +332,23 @@ public class PlayerService extends Service {
         else if (Build.VERSION.SDK_INT >= 23) mbflags |= PendingIntent.FLAG_IMMUTABLE;
         session.setMediaButtonReceiver(PendingIntent.getBroadcast(this, 82, mb, mbflags));
         session.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay()        { cmd("play"); }
-            @Override public void onPause()       { cmd("pause"); }
-            @Override public void onSkipToNext()  { cmd("next"); }
-            @Override public void onSkipToPrevious(){ cmd("prev"); }
-            @Override public void onSeekTo(long pos) { cmd("seek:" + (pos / 1000.0)); }
-            @Override public void onStop()        { cmd("pause"); }
+            @Override public void onPlay()        { nlog("收到 play  " + st()); cmd("play"); }
+            @Override public void onPause()       { nlog("收到 pause " + st()); mkPaused(); cmd("pause"); }
+            @Override public void onSkipToNext()  { nlog("收到 next  " + st()); cmd("next"); }
+            @Override public void onSkipToPrevious(){ nlog("收到 prev " + st()); cmd("prev"); }
+            @Override public void onSeekTo(long pos) {
+                nlog("收到 seek  " + (pos / 1000.0) + "s " + st());
+                // 乐观反馈：先把自己记的位置改成落点再推一次状态。系统 UI 的滑块
+                // 只认 PlaybackState，等网页 200ms 后才报就够它先弹簧一样回弹一次。
+                curPosMs = pos;
+                pushState();
+                cmd("seek:" + (pos / 1000.0));
+            }
+            @Override public void onStop()        { nlog("收到 stop  " + st()); mkPaused(); cmd("pause"); }
             // Android 13+ 系统媒体卡忽略通知的 addAction，按钮从 PlaybackState 生成。
             // 「词」「收藏」是自定义槽位，必须走 CustomAction 回调。
             @Override public void onCustomAction(String action, android.os.Bundle extras) {
+                nlog("收到 " + action + " " + st());
                 if ("word".equals(action)) cmd("lyric");
                 else cmd(action);
             }
@@ -320,7 +371,43 @@ public class PlayerService extends Service {
         } else {
             js = "window.__nativeCmd && window.__nativeCmd('" + action + "')";
         }
+        nlog("发出 " + action + " web=" + (MainActivity.hasWeb() ? "在" : "没了"));
         MainActivity.runJs(js);
+    }
+
+    /** 暂停要立刻有反馈：先把状态改成 PAUSED 推上去，图标当场翻成 ▶。
+     *  网页 250ms 内会再报一次真实状态；它要是没报（管线僵死），至少按钮不会
+     *  「点了跟没点一样」—— 这也是这一轮修的重点之一。 */
+    private void mkPaused() {
+        curPlaying = false;
+        pushState();
+    }
+
+    /** 只重推 PlaybackState（不重建通知、不重下封面），给「立刻反馈」用。 */
+    private void pushState() {
+        if (session == null) return;
+        try { session.setPlaybackState(buildState().build()); } catch (Throwable t) { }
+    }
+
+    /** 通知栏/锁屏那排按钮和进度条，全靠这一份 PlaybackState 画。 */
+    private PlaybackState.Builder buildState() {
+        PlaybackState.Builder ps = new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                        | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
+                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
+                        | PlaybackState.ACTION_STOP)
+                // ★ 暂停时速度必须是 0f。给 1f 的话系统按「1 倍速在走」自己外推位置：
+                // 暂停状态下拖完进度条，滑块会自己往前飘/落地时回弹，看着像「不实时反馈」。
+                .setState(curPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                        curPosMs, curPlaying ? 1f : 0f);
+        // 自定义槽位 4/5：Android 13+ 系统卡只读这里的 CustomAction，不读通知 addAction。
+        // Builder 第三参是 drawable 资源 id（API 21+），不是 Icon 也不是 Bitmap。
+        ps.addCustomAction(new PlaybackState.CustomAction.Builder(
+                "word", "词", R.drawable.ic_word).build());
+        ps.addCustomAction(new PlaybackState.CustomAction.Builder(
+                "fav", curFav ? "取消收藏" : "收藏",
+                curFav ? R.drawable.ic_heart_on : R.drawable.ic_heart).build());
+        return ps;
     }
 
     /** 网页上报状态后调用：更新卡片 + 元数据 + 前台通知。 */
@@ -347,21 +434,7 @@ public class PlayerService extends Service {
         if (art != null) m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
 
         session.setMetadata(m.build());
-        PlaybackState.Builder ps = new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
-                        | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
-                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
-                        | PlaybackState.ACTION_STOP)
-                .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        curPosMs, 1f);
-        // 自定义槽位 4/5：Android 13+ 系统卡只读这里的 CustomAction，不读通知 addAction。
-        // Builder 第三参是 drawable 资源 id（API 21+），不是 Icon 也不是 Bitmap。
-        ps.addCustomAction(new PlaybackState.CustomAction.Builder(
-                "word", "词", R.drawable.ic_word).build());
-        ps.addCustomAction(new PlaybackState.CustomAction.Builder(
-                "fav", curFav ? "取消收藏" : "收藏",
-                curFav ? R.drawable.ic_heart_on : R.drawable.ic_heart).build());
-        session.setPlaybackState(ps.build());
+        session.setPlaybackState(buildState().build());
 
         Notification n = buildNotification();
         if (Build.VERSION.SDK_INT >= 29) {

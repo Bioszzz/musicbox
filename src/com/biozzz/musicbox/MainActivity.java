@@ -785,6 +785,14 @@ public class MainActivity extends Activity {
             appendWebLog("web: " + msg);
         }
 
+        /** 网页执行完一条通知栏指令后的回执。服务那边把它和「收到/发出」写进
+         *  .cache/native.log —— 有收到没回执 = 指令没进网页；有回执但状态还是
+         *  僵的 = 网页执行了、媒体管线死了。 */
+        @JavascriptInterface
+        public void ack(final String action, final String detail) {
+            try { PlayerService.ack(action, detail); } catch (Throwable t) { }
+        }
+
         /** 页面来取走攒下的日志，取完清空（连本地配置那份一起清）。
          *  页面拿不到服务（网络不通）时不该来取 —— 否则日志白清空，所以页面那边
          *  先自己 ping 一次，通了才调这里。 */
@@ -1009,6 +1017,9 @@ public class MainActivity extends Activity {
             @Override public void run() { w.evaluateJavascript(js, null); }
         });
     }
+
+    /** 网页对象还在不在。写进通知按钮的日志：没了 runJs 就是空转，页面收不到任何指令。 */
+    static boolean hasWeb() { return web != null; }
 
     @Override
     protected void onNewIntent(Intent intent) {
