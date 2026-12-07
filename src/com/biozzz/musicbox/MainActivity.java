@@ -107,6 +107,21 @@ public class MainActivity extends Activity {
     private long lastGoneAt = 0;
     private int goneCount = 0;
 
+    /** 刚装过新 APK。
+     *  装 APK 只杀壳，`setsid` 出去的 python 完全不受影响 —— 它还在跑**旧的
+     *  lrc_ui.py**，而页面就是 python 发的。于是新壳配旧页面，一堆毛病全回来了：
+     *    点歌换不掉（旧页面 fetch 失败没容错）、⟳ 一探就判死（旧页面没有页面自检）、
+     *    检查更新慢（同一时刻服务正被换出）。
+     *  等哪次 Termux 被系统清掉、服务被迫重启，代码才变新 —— 所以「过一会儿自己好了」。
+     *  这个标志就是为这件事：版本变了 ⇒ 这次启动先清掉旧服务，再拉新的。 */
+    private volatile boolean freshService = false;
+
+    private int appVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Throwable t) { return -1; }
+    }
+
     /* ---- 没有心跳（0.1.14 起） ----
      * 0.1.13 试过「前台每 25s 探一次，死了自动重拉」。实测下来这套机制在
      * swap 吃紧的机器上必然误判：探活只给 2 秒（500ms 连接 + 1500ms 读），
@@ -129,6 +144,14 @@ public class MainActivity extends Activity {
         inst = this;
         loadWebLog();          // 接上上次没交出去的网页日志
         ensureStorage();       // 没有「所有文件访问」就跳一次设置页（native.log 要用）
+
+        // 版本号变了 = 刚装过新壳。旧 python 里跑的还是旧页面，必须换掉。
+        int code = appVersionCode(), seen = prefs().getInt("lastCode", 0);
+        if (code > 0 && seen != code) {
+            prefs().edit().putInt("lastCode", code).apply();
+            freshService = true;
+            Log.i(TAG, "版本 " + seen + " -> " + code + "，本次启动要清掉旧服务");
+        }
         Intent boot = getIntent();
         if (boot != null) {
             wantLyric = boot.getBooleanExtra("lyric", false);
@@ -301,6 +324,18 @@ public class MainActivity extends Activity {
                 String dir  = sp.getString("dir", DEF_DIR);
                 int wantPort = sp.getInt("port", DEF_PORT);
 
+                // 0) 刚装过新 APK：**不能**去探活。探到的一定是升级前那个跑旧代码的
+                //    python，连上去就等于新壳配旧页面。直接清旧服务、拉新的。
+                if (freshService) {
+                    Log.i(TAG, "升级后首次启动：跳过探活，清掉旧服务再拉新的");
+                    splashMsg("升级完成，正在重启曲库服务…");
+                    launchWanted = true;
+                    ui.post(new Runnable() {
+                        @Override public void run() { startTermuxIfNeeded(); }
+                    });
+                    return;
+                }
+
                 // 1) 已经在跑？常见端口 + 上次用的端口
                 LinkedHashSet<Integer> tryPorts = new LinkedHashSet<>();
                 tryPorts.add(wantPort);
@@ -347,8 +382,12 @@ public class MainActivity extends Activity {
 
         new Thread(new Runnable() {
             @Override public void run() {
-                // 等界面的这一会儿，服务可能已经被用户手工起好了，再探一次
-                if (alive(wantPort)) { launching = false; load(wantPort); return; }
+                // 等界面的这一会儿，服务可能已经被用户手工起好了，再探一次。
+                // 升级后那次**不能探** —— 探到的准是跑旧代码的那个，连上去就白升级了。
+                if (!freshService && alive(wantPort)) { launching = false; load(wantPort); return; }
+                // 升级后：先请旧服务自己退（能优雅退最好）；它要是已经卡死，
+                // 下面的 launchTermux 会带 pkill 兜底。
+                if (freshService) quitOld(wantPort);
 
                 Log.i(TAG, "调 Termux 启动服务：" + dir + " @" + wantPort);
                 splashMsg("正在让 Termux 启动服务…");
@@ -390,10 +429,45 @@ public class MainActivity extends Activity {
      * 脱离会话、独立成进程组，Termux 怎么折腾都不影响它。
      * shell 末尾加 `&` 让 RUN_COMMAND 立刻返回，不用等 Python 退出。
      */
+    /** 升级后请旧服务自己退。它要是已经卡死（这正是常见情况），1.5 秒内就放弃，
+     *  由 launchTermux 里那句 pkill 兜底。两条一起上，因为「卡住不回话」和
+     *  「能回话但代码是旧的」恰好都出现过。 */
+    private void quitOld(int port) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/quit").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(800);
+            c.setReadTimeout(1200);
+            c.getOutputStream().write("{}".getBytes("UTF-8"));
+            c.getResponseCode();
+            Log.i(TAG, "旧服务接受了退出请求，等它收尾");
+            sleep(600);
+        } catch (Throwable t) {
+            Log.i(TAG, "旧服务没应答退出请求（大概卡着），交给 pkill: " + t);
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
+        }
+    }
+
     private boolean launchTermux(String dir, int port) {
+        // 升级后第一次启动：先把旧 python 杀掉再起，别让新壳继续喂旧页面。
+        // 三条路按可靠性排：① 按 server.pid 精确 kill（启动脚本会写这个文件）；
+        // ② pkill -f 兜底（Termux 不一定装 procps，找不到就算了）；
+        // ③ 之前已经试过 POST /api/quit 请它自己退。
+        // 正则写 `[l]rc_ui` 不是 `lrc_ui`：pkill -f 会匹配到它自己的命令行，
+        // 直接写 lrc_ui 会把正在执行这条命令的 shell 一起杀掉（老坑）。
+        String fresh = freshService
+                ? "p=$(cat 曲库/.cache/server.pid 2>/dev/null); "
+                  + "if [ -n \"$p\" ] && [ -r \"/proc/$p/cmdline\" ]; then "
+                  + "kill \"$p\" 2>/dev/null; sleep 1; kill -9 \"$p\" 2>/dev/null; fi; "
+                  + "pkill -f '[l]rc_ui\\.py' 2>/dev/null; sleep 1; "
+                : "";
         // setsid 让服务脱离 Termux 的会话进程组；Termux 的 toybox 自带。
         // 万一没有 setsid，退回 nohup + &，至少不会因为找不到命令而完全起不来。
         String cmd = "cd '" + dir.replace("'", "'\\''") + "'; "
+                   + fresh
                    + "if command -v setsid >/dev/null 2>&1; then "
                    + "  MUSIC_NO_BROWSER=1 setsid nohup sh 启动歌词工具.sh " + port
                    + " </dev/null >/dev/null 2>&1 & "
@@ -543,6 +617,7 @@ public class MainActivity extends Activity {
     }
 
     private void load(final int port) {
+        freshService = false;      // 新服务已经在应答了，这次升级的清理到此为止
         prefs().edit().putInt("port", port).apply();
         ui.post(new Runnable() {
             @Override public void run() {
