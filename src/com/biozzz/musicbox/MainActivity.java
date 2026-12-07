@@ -69,12 +69,10 @@ public class MainActivity extends Activity {
     static final String DEF_DIR  = "/storage/emulated/0/我的工具/music";
     static final int    DEF_PORT = 8000;
 
-    /* ---- 高级设置（0.1.21 起）----
-     * 只放「有代价、不是人人都需要」的开关。没代价的修复直接做，不占这里的位置。
-     * 值都存 SharedPreferences，装新 APK 不清（只有卸载才清）。 */
-    /** 发起服务前先把 Termux 切到前台。默认开：只在「服务没跑、要拉起」时闪一下，
-     *  不影响服务常驻的机器。详见 bringTermuxFront() 的注释。 */
-    static final String P_TERMUX_FRONT = "adv.termuxFront";
+    /* ---- 高级设置（0.1.22 起）----
+     * 只放「有代价、不是人人都需要」的开关 —— 没代价的修复直接做，不占这里的位置。
+     * 值存 SharedPreferences，key 一律 `adv.` 前缀（装新 APK 不清，只有卸载才清）。
+     * 现在是空页：结构先立着，以后往 showAdv() 里照 .box/.row 那套加一段。 */
 
     // ---- Termux RUN_COMMAND 的契约（Termux ≥ 0.109）----
     static final String TERMUX_RUN_ACTION = "com.termux.RUN_COMMAND";
@@ -400,17 +398,6 @@ public class MainActivity extends Activity {
 
                 Log.i(TAG, "调 Termux 启动服务：" + dir + " @" + wantPort);
                 splashMsg("正在让 Termux 启动服务…");
-
-                // 0.1.21：先切 Termux 前台，让服务生在不被冻结的组（高级设置可关）。
-                boolean fronted = false;
-                if (prefs().getBoolean(P_TERMUX_FRONT, true)) {
-                    fronted = bringTermuxFront();
-                    Log.i(TAG, "切 Termux 前台：" + (fronted ? "成功，等窗口切换" : "失败/跳过"));
-                    // startActivity 是异步的，窗口真切过去要一会儿。
-                    // 900ms 是估的：太短等于没切，太长让人干等。
-                    if (fronted) sleep(900);
-                }
-
                 boolean sent = false;
                 // startService 偶发被后台限制拦一次，退避重试 3 次
                 for (int k = 0; k < 3; k++) {
@@ -420,15 +407,10 @@ public class MainActivity extends Activity {
                     sleep(400);
                 }
                 if (!sent) {
-                    // 界面这会儿在 Termux 上，先切回来再报错，不然用户对着终端不知道发生了什么
-                    if (fronted) { sleep(150); backToSelf(); }
                     launching = false;
                     fail("调不起 Termux。" + (lastLaunchErr.isEmpty() ? "" : "（" + lastLaunchErr + "）"));
                     return;
                 }
-
-                // 命令已发（带 & 立刻返回），马上切回来 —— 别让用户盯着 Termux 终端
-                if (fronted) { sleep(250); backToSelf(); }
 
                 splashMsg("服务正在启动，请稍等…");
                 for (int i = 0; i < 40; i++) {
@@ -474,65 +456,6 @@ public class MainActivity extends Activity {
         } finally {
             if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
         }
-    }
-
-    /* ==================== 让服务生在「不被冻结」的分组里（0.1.21） ====================
-     *
-     * 故障链：华为的后台冻结（SIGSTOP）撞上进程正阻塞在 FUSE（/storage/emulated/0）
-     * 的 I/O 上 → 内核 D 状态（不可中断）→ 信号发不进去、解冻也解不了 = 永久假死。
-     * 表现：accept 循环停住，backlog（默认 5）堆满后新 SYN 被丢，页面所有 fetch
-     * 失败，界面停在旧内容（打开 A 显示 B 的歌词）。
-     *
-     * 现场实测到的差别（同一次故障里）：
-     *     壳拉起的 python  →  7:freezer:/Group_2758495886   ← 落进会被冻结的组
-     *     手动起的 python  →  7:freezer:/                   ← 根组，系统不碰
-     * 怀疑决定因素是「进程诞生那一刻 Termux 在前台还是后台」：壳在后台唤起服务，
-     * Termux 也在后台，fork 出来的服务就继承了可冻结的组；用户自己在 Termux 里敲，
-     * Termux 是前台，落根组，之后系统就不动它了。这也对上「没壳那阵子从没出过事」。
-     *
-     * 所以这里赌一把：发 RUN_COMMAND 之前先把 Termux 拉到前台，让它此刻算
-     * 「前台应用」，fork 出的服务更有机会落在根组。代价是屏幕闪一下 Termux，
-     * 所以只做成高级设置里的开关（P_TERMUX_FRONT），别的机器可以关掉。
-     *
-     * 注意这只是「更可能」，不是确定 —— 验证办法很直接：装完拔电冷启动一次，
-     * SSH 看 cat /proc/$(cat 曲库/.cache/server.pid)/cgroup 是 / 还是 /Group_xxx。
-     */
-
-    /** 把 Termux 拉到前台。false = 没装 / 拉不动，直接跳过，不影响原来的流程。 */
-    private boolean bringTermuxFront() {
-        Intent li;
-        try { li = getPackageManager().getLaunchIntentForPackage(TERMUX_PKG); }
-        catch (Throwable t) { Log.w(TAG, "查 Termux 启动入口失败: " + t); return false; }
-        if (li == null) { Log.w(TAG, "找不到 Termux（没装？），跳过切前台"); return false; }
-        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                | Intent.FLAG_ACTIVITY_NO_ANIMATION
-                | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-
-        final boolean[] ok = {false};
-        final CountDownLatch d = new CountDownLatch(1);
-        ui.post(new Runnable() {
-            @Override public void run() {
-                try { startActivity(li); ok[0] = true; }
-                catch (Throwable t) { Log.e(TAG, "拉 Termux 前台失败: " + t); }
-                d.countDown();
-            }
-        });
-        try { d.await(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
-        return ok[0];
-    }
-
-    /** 服务拉起来之后把壳切回来。singleTask + REORDER_TO_FRONT 复用同一个实例，
-     *  不重建 Activity、不重载页面。 */
-    private void backToSelf() {
-        ui.post(new Runnable() {
-            @Override public void run() {
-                try {
-                    startActivity(new Intent(MainActivity.this, MainActivity.class)
-                            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                                    | Intent.FLAG_ACTIVITY_NO_ANIMATION));
-                } catch (Throwable t) { Log.w(TAG, "切回壳失败: " + t); }
-            }
-        });
     }
 
     private boolean launchTermux(String dir, int port) {
@@ -847,56 +770,26 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 高级设置页（0.1.21 起）。
+     * 高级设置页（0.1.22 起）。
      * 只收「有代价、不是人人需要」的开关 —— 没代价的修复直接做，不占这里的位置。
-     * 以后再有同类开关，照这个 .box/.row 结构往下加一段就行。
+     * 现在是空页，结构先立着：以后往这里照 .box/.row 那套加一段，
+     * 存 prefs 一律用 `adv.` 前缀的 key，Bridge 侧走白名单，别让网页乱写。
      */
     private void showAdv() {
-        SharedPreferences sp = prefs();
-        boolean front = sp.getBoolean(P_TERMUX_FRONT, true);
-
         String html =
             "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
           + "<style>"
           + "body{background:#141414;color:#d8d8d8;font:15px/1.75 system-ui;margin:0;padding:22px}"
           + "h2{font-size:19px;margin:0 0 6px}"
-          + ".sub{color:#8a8a8a;font-size:13px;margin:0 0 18px}"
-          + ".box{background:#1d1d1d;border:1px solid #2c2c2c;border-radius:10px;"
-          + "padding:14px;margin:0 0 16px}"
-          + ".row{display:flex;gap:14px;align-items:flex-start}"
-          + ".row span{flex:1 1 auto}"
-          + ".row b{display:block;font-size:15px;color:#e8e8e8;margin:0 0 6px}"
-          + ".row em{display:block;font-size:12.5px;line-height:1.7;color:#8a8a8a;font-style:normal}"
-          + "input[type=checkbox]{appearance:none;flex:0 0 auto;width:46px;height:27px;"
-          + "border-radius:14px;background:#3a3a3a;position:relative;margin:2px 0 0;"
-          + "transition:background .15s}"
-          + "input[type=checkbox]::after{content:'';position:absolute;top:3px;left:3px;"
-          + "width:21px;height:21px;border-radius:50%;background:#e8e8e8;transition:left .15s}"
-          + "input[type=checkbox]:checked{background:#2f6fe0}"
-          + "input[type=checkbox]:checked::after{left:22px}"
+          + ".sub{color:#8a8a8a;font-size:13px;line-height:1.8;margin:0 0 18px}"
           + "button{width:100%;margin-top:8px;background:#2a2a2a;border:0;color:#fff;"
           + "padding:13px;border-radius:9px;font-size:16px}"
-          + "#tip{color:#7fb2e8;font-size:12.5px;height:18px;margin:8px 0 0}"
           + "</style>"
           + "<h2>高级设置</h2>"
-          + "<p class=sub>这里只放有代价的开关。没代价的修复直接做，不用来这儿。</p>"
-
-          + "<div class=box><label class=row><span>"
-          + "<b>先把 Termux 切到前台</b>"
-          + "<em>壳要拉起服务时，先闪一下 Termux 界面。"
-          + "原因：壳在后台唤起服务，服务会落进系统「可冻结」的进程组；"
-          + "一旦被冻住又正好卡在存储读写上，就永久假死 —— 点歌换不掉、"
-          + "进度条不动、重试才通。先切前台能让它落进不被冻结的组。<br>"
-          + "只在「服务没在跑、需要拉起」时闪一下；服务一直活着就不触发。"
-          + "别的手机没这毛病，可以关掉。</em></span>"
-          + "<input type=checkbox id=front " + (front ? "checked" : "")
-          + " onchange=\"NativeBridge.advSet('termuxFront',this.checked)\"></label></div>"
-
+          + "<p class=sub>这里只放有代价的开关，现在还是空的。<br>"
+          + "没代价的修复都直接做，不用来这儿。</p>"
           + "<button onclick='NativeBridge.openSetup()'>连接设置</button>"
-          + "<button onclick='NativeBridge.backToPlayer()'>返回曲库</button>"
-          + "<p id=tip></p>"
-          + "<script>function tip(s){var e=document.getElementById('tip');"
-          + "e.textContent=s;setTimeout(function(){e.textContent=''},1600)}</script>";
+          + "<button onclick='NativeBridge.backToPlayer()'>返回曲库</button>";
 
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
     }
@@ -961,42 +854,6 @@ public class MainActivity extends Activity {
             return a == null ? -1 : a.length;
         } catch (Throwable t) {
             return -1;
-        }
-    }
-
-    /**
-     * 曲库服务进程现在处于哪个状态（R/S/D/T/Z）。读不到返回 null。
-     *
-     * 只为一件事：`D` 是不可中断的等待，意味着进程卡在内核 I/O 里 —— 这种状态
-     * 下 SIGSTOP 打不进去、解冻也解不了，重载页面救不回来，只能退出重开。
-     * 所以 ⟳ 遇到「端口开着但 HTTP 不回」时先看一眼状态，是 D 就别白费力气重载。
-     *
-     * 两个前提都可能不成立，所以全程吞异常：server.pid 是服务写的（可能刚被删），
-     * /proc/<别人的 pid>/stat 在有些机型被 hidepid 挡着。
-     */
-    String procState() {
-        try {
-            String dir = prefs().getString("dir", DEF_DIR);
-            java.io.BufferedReader pr = new java.io.BufferedReader(
-                    new java.io.FileReader(new File(dir, "曲库/.cache/server.pid")));
-            String pid;
-            try { pid = pr.readLine(); } finally { pr.close(); }
-            if (pid == null || pid.trim().isEmpty()) return null;
-
-            java.io.BufferedReader sr = new java.io.BufferedReader(
-                    new java.io.FileReader("/proc/" + pid.trim() + "/stat"));
-            String line;
-            try { line = sr.readLine(); } finally { sr.close(); }
-            if (line == null) return null;
-            // 格式：pid (comm) S ppid ...  —— comm 里可能有空格和括号，从最后一个 ')' 切
-            int p = line.lastIndexOf(')');
-            if (p < 0 || p + 2 >= line.length()) return null;
-            String rest = line.substring(p + 2).trim();
-            int sp = rest.indexOf(' ');
-            String st = sp < 0 ? rest : rest.substring(0, sp);
-            return st.isEmpty() ? null : st;
-        } catch (Throwable t) {
-            return null;
         }
     }
 
@@ -1161,24 +1018,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** 高级设置的开关。key 走白名单，只认登记过的 —— 免得网页随手写进别的键。
-         *  改完立刻生效：下发服务时才读 prefs，不用重启壳。 */
-        @JavascriptInterface
-        public void advSet(final String key, final boolean on) {
-            if ("termuxFront".equals(key)) {
-                prefs().edit().putBoolean(P_TERMUX_FRONT, on).apply();
-            } else {
-                Log.w(TAG, "未知的高级设置项：" + key);
-                return;
-            }
-            Log.i(TAG, "高级设置 " + key + "=" + on);
-            ui.post(new Runnable() {
-                @Override public void run() {
-                    if (web != null) web.evaluateJavascript("tip('已保存')", null);
-                }
-            });
-        }
-
         /** 错误页点了重试：存下新的目录/端口，重新走一遍启动流程 */
         @JavascriptInterface
         public void retry(final String dir, final String portStr) {
@@ -1241,8 +1080,6 @@ public class MainActivity extends Activity {
                     final int port = prefs().getInt("port", DEF_PORT);
                     final boolean httpOk = ping(port);
                     final boolean portOk = httpOk || portOpen(port);
-                    // 只在「端口开着但不回话」时才值得去看进程状态，那正是卡住的形态
-                    final String pst = (!httpOk && portOk) ? procState() : null;
                     final String kind, msg;
                     if (httpOk && (pageOk || !pageKnown)) {
                         kind = "ok";
@@ -1259,12 +1096,6 @@ public class MainActivity extends Activity {
                         launching = false;
                         launchWanted = true;
                         startTermuxIfNeeded();     // 起来后它自己 load()，页面会重载
-                    } else if ("D".equals(pst)) {
-                        // D = 不可中断的内核等待：进程卡在存储 I/O 里被冻住了，
-                        // 信号进不去、解冻也解不了。重载页面一样连不上，只会把提示冲掉，
-                        // 所以这一档什么都不做，只告诉用户唯一有效的出路。
-                        kind = "frozen";
-                        msg = "服务卡在系统冻结里了（进程 D），退出重开才能恢复";
                     } else {
                         kind = "hung";
                         msg = "服务没回话，已重载页面";
@@ -1275,7 +1106,6 @@ public class MainActivity extends Activity {
                     appendWebLog("[壳] 重连 页面=" + (pageKnown ? (pageOk ? "通" : "不通") : "老页面没报")
                             + " 壳探活=" + (httpOk ? "通" : "不通")
                             + " 端口=" + (portOk ? "开着" : "没人听")
-                            + " 进程=" + (pst == null ? "?" : pst)
                             + " fd=" + fdCount() + " 线程=" + Thread.activeCount()
                             + " → " + kind);
                     ui.post(new Runnable() {
