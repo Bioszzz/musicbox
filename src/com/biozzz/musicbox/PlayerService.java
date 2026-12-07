@@ -369,8 +369,48 @@ public class PlayerService extends Service {
         else startForeground(NID, buildNotification());
     }
 
+    /** 页面不在时按下的按钮，等界面回来、页面加载完再补发一次。
+     *  只留最近一条 —— 连点三下「下一首」多半是「点了没反应所以猛点」，
+     *  补发一串会把歌跳过头。 */
+    private static String pendingAction = null;
+
+    /** 页面真的加载好了（MainActivity.onPageFinished 调的）。
+     *  没有待办就什么都不做，正常浏览时每秒都会被调一次。 */
+    static void flushPending() {
+        PlayerService s = inst;
+        String a = pendingAction;
+        if (s == null || a == null) return;
+        pendingAction = null;
+        s.nlog("补发待办 " + a);
+        s.cmdNow(a);
+    }
+
     /** 指挥网页执行动作。 */
     private void cmd(String action) {
+        if (!MainActivity.hasWeb()) {
+            // 页面没了（Activity 被系统回收、或用户把任务划掉），可前台服务和这张卡
+            // 还活着。以前这里照样发 JS —— 发进一个废掉的 WebView，不报错也不生效，
+            // 用户只看到图标翻了一下（mkPlaying 的乐观反馈），于是「点得动但没声音」，
+            // 卡片还停在 0:00-0:00（没有页面就没有每秒的 report）。
+            // 现在：记下待办 + 把界面拉起来，页面加载完由 flushPending 补发。
+            //
+            // 注意 startActivity 是「尽力而为」：Android 10+ 拦后台启动 Activity，
+            // 前台服务不在豁免名单里，失败只记一笔。真正可靠的那次唤醒是用户点卡片
+            // 正文 —— sessionActivity 早绑好了 MainActivity，进来照样会补发。
+            pendingAction = action;
+            nlog("发出 " + action + " web=没了 → 记待办，拉起界面");
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            try { startActivity(i); }
+            catch (Throwable t) { nlog("拉起界面失败 " + t); }
+            return;
+        }
+        nlog("发出 " + action + " web=在");
+        cmdNow(action);
+    }
+
+    /** 真的发出去。cmd 负责前置判断，这里只管拼 JS。 */
+    private void cmdNow(String action) {
         Log.i(TAG, "cmd -> " + action);
         String js;
         if (action.startsWith("seek:")) {
@@ -378,7 +418,6 @@ public class PlayerService extends Service {
         } else {
             js = "window.__nativeCmd && window.__nativeCmd('" + action + "')";
         }
-        nlog("发出 " + action + " web=" + (MainActivity.hasWeb() ? "在" : "没了"));
         MainActivity.runJs(js);
     }
 

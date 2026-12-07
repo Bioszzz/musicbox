@@ -193,6 +193,9 @@ public class MainActivity extends Activity {
                     wantOutput = false;
                     openOutputSwitcher();
                 }
+                // 页面真的回来了：当初在通知栏按下、因为页面不在而没发出去的那条
+                // 指令，现在补发（0.1.23）。页面在的时候 pendingAction 是 null，什么也不做。
+                PlayerService.flushPending();
             }
 
             /* WebView 的渲染进程被系统收走（swap 吃紧时 iAware 清场就会这样）。
@@ -697,9 +700,11 @@ public class MainActivity extends Activity {
 
     /** 等待期间给一句人话，别让用户对着转圈猜是不是假按钮。 */
     private void splashMsg(final String msg) {
+        final WebView w = web;          // 界面可能已经销毁，别对着 null 发 JS
+        if (w == null) return;
         ui.post(new Runnable() {
             @Override public void run() {
-                web.evaluateJavascript(
+                w.evaluateJavascript(
                     "var e=document.getElementById('msg');if(e)e.textContent="
                         + quote(msg), null);
             }
@@ -1308,6 +1313,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         inst = null;
+        // ★ 必须清掉。web 是 static，Activity 销毁了引用还挂着的话，
+        // hasWeb() 会一直说「页面在」，服务那边把 JS 发进一个废掉的 WebView
+        // —— 不报错、不生效，用户只看到通知栏图标翻了一下（0.1.23 查出来的）。
+        web = null;
         super.onDestroy();
     }
 }
